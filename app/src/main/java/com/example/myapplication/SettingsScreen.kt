@@ -21,13 +21,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -35,28 +45,48 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** "Ustawienia" tab: Google Account + Calendar sync, text scale, vibration, and debug toggles. */
+/**
+ * "Ustawienia" tab: Google Account + Calendar sync, Gemini AI (.xml) configuration,
+ * XML import/export, theme, text scale, vibration, and debug toggles.
+ */
 @Composable
 fun SettingsScreen(
     vm: AppViewModel,
     onConnectCalendar: () -> Unit,
+    onSyncCalendar: () -> Unit,
+    onImportXml: () -> Unit,
+    onExportXml: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
+    onSaveDebugLog: () -> Unit = {},
+    onShareDebugLog: () -> Unit = {},
 ) {
     val settings = vm.settings
     val context = LocalContext.current
     val user = vm.currentUser
+
+    var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
+    val isGeminiConfigured = GeminiConfig.isConfigured(settings.geminiApiKey)
 
     Column(
         modifier = modifier
@@ -73,6 +103,174 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Gemini AI (.xml) Recognition Card
+            SettingsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "GEMINI AI · ROZPOZNAWANIE ZDJĘĆ (.XML)",
+                        style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.8.sp),
+                    )
+                    StatusPill(
+                        label = when {
+                            settings.useMockExtractor -> "Tryb Mock .xml"
+                            isGeminiConfigured -> "Aktywne"
+                            else -> "Wymaga klucza"
+                        },
+                        color = when {
+                            settings.useMockExtractor -> AppColors.Warning
+                            isGeminiConfigured -> AppColors.AccentGreen
+                            else -> AppColors.Warning
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Model: ${settings.geminiModel}",
+                    style = appText(16.5.sp, FontWeight.Bold, AppColors.TextPrimary),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Zdjęcie plakatu jest wysyłane do Gemini z promptem rozpoznającym treść, a odpowiedź wraca jako plik .xml z danymi wydarzenia.",
+                    style = appText(13.sp, color = AppColors.TextSecondary, lineHeight = 18.sp),
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppSettings.GEMINI_MODEL_OPTIONS.forEach { (modelId, shortLabel) ->
+                        val selected = settings.geminiModel == modelId
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) AppColors.PrimaryGreen else AppColors.ScanBoxBg, CircleShape)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) AppColors.PrimaryGreen else AppColors.BorderLight,
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    settings.updateGeminiModel(modelId)
+                                    Haptics.vibrate(context, settings.vibrationEnabled, Haptics.Kind.TAP)
+                                }
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = shortLabel,
+                                style = appText(
+                                    size = 11.sp,
+                                    weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else AppColors.TextPrimary,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "KLUCZ GEMINI API (AI STUDIO)",
+                    style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.6.sp),
+                )
+                Spacer(Modifier.height(6.dp))
+
+                val inputShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(inputShape)
+                        .background(AppColors.FieldBg, inputShape)
+                        .border(1.dp, AppColors.BorderField, inputShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        textStyle = appText(13.5.sp, FontWeight.Medium, AppColors.TextPrimary),
+                        cursorBrush = SolidColor(AppColors.PrimaryGreen),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (apiKeyDraft.isEmpty()) {
+                                    Text(
+                                        text = if (isGeminiConfigured) {
+                                            "Użyto klucza z local.properties / AppConfig"
+                                        } else {
+                                            "Wklej klucz AIza... (lub dodaj w local.properties)"
+                                        },
+                                        style = appText(12.5.sp, color = AppColors.TextMuted),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showApiKey) "Ukryj klucz" else "Pokaż klucz",
+                        tint = AppColors.TextSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clickable { showApiKey = !showApiKey },
+                    )
+                }
+
+                if (apiKeyDraft.trim() != settings.geminiApiKey) {
+                    Spacer(Modifier.height(10.dp))
+                    PrimaryGreenButton(
+                        text = if (apiKeyDraft.isBlank()) "WYCZYŚĆ NADPISANY KLUCZ" else "ZAPISZ KLUCZ GEMINI API",
+                        icon = Icons.Outlined.AutoAwesome,
+                        onClick = {
+                            settings.updateGeminiApiKey(apiKeyDraft)
+                            if (apiKeyDraft.isNotBlank() && settings.useMockExtractor) {
+                                settings.updateUseMockExtractor(false)
+                            }
+                            Haptics.vibrate(context, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = AppColors.BorderLight)
+                Spacer(Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedGreenButton(
+                        text = "IMPORTUJ .XML",
+                        icon = Icons.Outlined.UploadFile,
+                        enabled = !vm.isSyncingCalendar,
+                        onClick = onImportXml,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedGreenButton(
+                        text = "EKSPORTUJ .XML",
+                        icon = Icons.Outlined.Download,
+                        enabled = vm.history.isNotEmpty(),
+                        onClick = onExportXml,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
             if (user != null) {
                 SettingsCard {
                     Row(
@@ -81,7 +279,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "KONTO GOOGLE",
+                            text = "KONTO GOOGLE & KALENDARZ",
                             style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.8.sp),
                         )
                         StatusPill(
@@ -142,14 +340,45 @@ fun SettingsScreen(
                         )
                     }
 
+                    Spacer(Modifier.height(12.dp))
+                    SettingToggleRow(
+                        title = "Automatyczna synchronizacja",
+                        subtitle = "Wysyłaj rozpoznane wydarzenia i pliki .xml prosto do Google Calendar",
+                        checked = settings.autoSyncCalendar,
+                        onCheckedChange = { enabled ->
+                            settings.updateAutoSyncCalendar(enabled)
+                            Haptics.vibrate(context, settings.vibrationEnabled, Haptics.Kind.TAP)
+                        },
+                    )
+
+                    Spacer(Modifier.height(14.dp))
                     if (!vm.calendarAuthorized) {
-                        Spacer(Modifier.height(14.dp))
                         PrimaryGreenButton(
                             text = if (vm.isAuthorizingCalendar) "ŁĄCZENIE..." else "POŁĄCZ KALENDARZ GOOGLE",
                             icon = Icons.Outlined.EventAvailable,
                             enabled = !vm.isAuthorizingCalendar,
                             onClick = onConnectCalendar,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    PrimaryGreenButton(
+                        text = if (vm.isSyncingCalendar) "SYNCHRONIZOWANIE..." else "SYNCHRONIZUJ Z GOOGLE CALENDAR",
+                        icon = Icons.Outlined.CloudSync,
+                        enabled = !vm.isSyncingCalendar,
+                        onClick = onSyncCalendar,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    vm.syncStatusMessage?.let { status ->
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = status,
+                            style = appText(
+                                size = 12.5.sp,
+                                color = if (vm.syncStatusIsError) AppColors.Error else AppColors.AccentGreen,
+                            ),
                         )
                     }
 
@@ -263,6 +492,20 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
 
                 SettingToggleRow(
+                    title = "Tryb offline (Mock .xml)",
+                    subtitle = "Symuluj odpowiedź .xml lokalnie bez wysyłania zdjęcia do Gemini API",
+                    checked = settings.useMockExtractor,
+                    onCheckedChange = { enabled ->
+                        settings.updateUseMockExtractor(enabled)
+                        Haptics.vibrate(context, settings.vibrationEnabled, Haptics.Kind.TAP)
+                    },
+                )
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = AppColors.BorderLight)
+                Spacer(Modifier.height(12.dp))
+
+                SettingToggleRow(
                     title = "Konsola debugowania",
                     subtitle = "Pokaż pasek logów skanowania na dole ekranu",
                     checked = settings.showDebugOverlay,
@@ -285,10 +528,75 @@ fun SettingsScreen(
                         Haptics.vibrate(context, settings.vibrationEnabled, Haptics.Kind.TAP)
                     },
                 )
+
+                Spacer(Modifier.height(14.dp))
+                OutlinedGreenButton(
+                    text = "TEST: WCZYTAJ PRZYKŁADOWY GEMINI .XML",
+                    icon = Icons.Outlined.Science,
+                    enabled = !vm.isSyncingCalendar,
+                    onClick = { vm.importSampleGeminiXml() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = AppColors.BorderLight)
+                Spacer(Modifier.height(12.dp))
+
+                val logFilePath by DebugLog.logFilePath.collectAsState()
+                // Size is tracked in memory by the background log writer -> zero disk I/O on the UI thread.
+                val logSizeBytes by DebugLog.logSizeBytes.collectAsState()
+                val logSizeKb = (logSizeBytes / 1024L).coerceAtLeast(if (logSizeBytes > 0L) 1L else 0L)
+
+                Text(
+                    text = "LOGI DIAGNOSTYCZNE I BŁĘDY (PLIK)",
+                    style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.7.sp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Wszystkie kroki, nagłówki HTTP, błędy (np. 503 / 404) i ślady wyjątków są zapisywane automatycznie do pliku ($logSizeKb KB).",
+                    style = appText(12.5.sp, color = AppColors.TextSecondary, lineHeight = 17.5.sp),
+                )
+                if (!logFilePath.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = logFilePath.orEmpty(),
+                        style = monoText(10.sp, color = AppColors.TextMuted),
+                    )
+                }
+                vm.logStatusMessage?.let { msg ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = msg,
+                        style = appText(12.5.sp, FontWeight.SemiBold, AppColors.AccentGreen),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryGreenButton(
+                        text = "ZAPISZ LOG (.TXT)",
+                        icon = Icons.Outlined.Download,
+                        onClick = onSaveDebugLog,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedGreenButton(
+                        text = "UDOSTĘPNIJ",
+                        icon = Icons.Outlined.Share,
+                        onClick = onShareDebugLog,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedGreenButton(
+                    text = "WYCZYŚĆ PLIK LOGÓW",
+                    icon = Icons.Outlined.DeleteOutline,
+                    accent = AppColors.Error,
+                    onClick = { vm.clearDebugLogs() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             Text(
-                text = "PROTOTYP · EXTRACTOR: ${vm.extractorName} · SIM: ${AppConfig.SIMULATED_ERROR}",
+                text = "SILNIK: ${vm.extractorName} · SIM: ${AppConfig.SIMULATED_ERROR}",
                 style = monoText(10.sp, color = AppColors.TextMuted),
                 modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
             )

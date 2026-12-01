@@ -4,9 +4,10 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Turns the raw LLM answer into [ExtractedEvent].
+ * Turns the raw LLM JSON answer into [ExtractedEvent].
  * Tolerates what LLMs typically do: ```json fences, text before/after the JSON object.
  * Throws [ScanException.Parse] when no valid JSON object can be found.
+ * (For XML responses / `.xml` files from Gemini, see [EventXmlParser] and [EventPayloadParser].)
  */
 object EventJsonParser {
 
@@ -26,12 +27,17 @@ object EventJsonParser {
             throw ScanException.Parse("The model response is not valid JSON.", e)
         }
 
+        val time = json.stringOrEmpty("time").ifEmpty { json.stringOrEmpty("startTime") }.ifEmpty { null }
+        val rawEndTime = json.stringOrEmpty("endTime").ifEmpty { json.stringOrEmpty("end_time") }.ifEmpty { null }
+
         return ExtractedEvent(
             title = json.stringOrEmpty("title"),
             date = json.stringOrEmpty("date"),
-            time = json.stringOrEmpty("time").ifEmpty { null },
+            time = time,
             location = json.stringOrEmpty("location"),
             description = json.stringOrEmpty("description"),
+            endTime = if (time != null) rawEndTime else null,
+            sourceFormat = "json",
         )
     }
 
@@ -40,7 +46,7 @@ object EventJsonParser {
         if (isNull(key)) "" else optString(key, "").trim()
 }
 
-/** Business rules for an extracted event. Throws [ScanException.Validation]. */
+/** Business rules for an extracted event (from JSON or Gemini XML). Throws [ScanException.Validation]. */
 object EventValidator {
 
     fun validate(event: ExtractedEvent): ExtractedEvent {
@@ -55,6 +61,9 @@ object EventValidator {
         }
         if (event.time != null && EventFormats.parseIsoTime(event.time) == null) {
             throw ScanException.Validation("Invalid time \"${event.time}\" (expected HH:mm).")
+        }
+        if (event.endTime != null && EventFormats.parseIsoTime(event.endTime) == null) {
+            throw ScanException.Validation("Invalid end time \"${event.endTime}\" (expected HH:mm).")
         }
         return event
     }

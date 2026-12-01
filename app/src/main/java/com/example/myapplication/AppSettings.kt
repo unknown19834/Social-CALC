@@ -7,6 +7,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
@@ -18,7 +19,10 @@ enum class ThemeMode(val label: String) {
     DARK("Ciemny"),
 }
 
-/** User settings: theme mode, text size (50 / 100 / 150 %), vibration, and debug HUD visibility. Stored in SharedPreferences. */
+/**
+ * User settings: Gemini API key & offline mock switch, theme mode, Google Calendar auto-sync,
+ * text size (50 / 100 / 150 %), vibration, and debug HUD visibility. Stored in SharedPreferences.
+ */
 class AppSettings(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -32,6 +36,28 @@ class AppSettings(context: Context) {
     var vibrationEnabled by mutableStateOf(prefs.getBoolean(KEY_VIBRATION, true))
         private set
 
+    /** Automatically sync newly scanned or `.xml`-imported events with Google Calendar. */
+    var autoSyncCalendar by mutableStateOf(
+        prefs.getBoolean(KEY_AUTO_SYNC_CALENDAR, AppConfig.AUTO_SYNC_GOOGLE_CALENDAR_DEFAULT),
+    )
+        private set
+
+    /** Epoch millis of the last successful Google Calendar sync (0 = never). */
+    var lastCalendarSyncMillis by mutableLongStateOf(prefs.getLong(KEY_LAST_CALENDAR_SYNC, 0L))
+        private set
+
+    /** Optional Gemini API key entered directly in the Settings UI (overrides local.properties when non-blank). */
+    var geminiApiKey by mutableStateOf(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        private set
+
+    /** Active multimodal Gemini model ID (auto-migrates retired 2.5 defaults to [AppConfig.GEMINI_MODEL]). */
+    var geminiModel by mutableStateOf(loadGeminiModel())
+        private set
+
+    /** Developer toggle: when true, bypasses live Gemini network call and returns offline sample `.xml`. */
+    var useMockExtractor by mutableStateOf(prefs.getBoolean(KEY_USE_MOCK_EXTRACTOR, false))
+        private set
+
     var showDebugOverlay by mutableStateOf(prefs.getBoolean(KEY_SHOW_DEBUG_OVERLAY, AppConfig.SHOW_DEBUG_OVERLAY))
         private set
 
@@ -43,6 +69,14 @@ class AppSettings(context: Context) {
     private fun loadThemeMode(): ThemeMode {
         val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+    }
+
+    private fun loadGeminiModel(): String {
+        val stored = prefs.getString(KEY_GEMINI_MODEL, null)?.trim().orEmpty()
+        if (stored.isEmpty() || stored.startsWith("gemini-2.5") || stored.startsWith("gemini-2.0") || stored.startsWith("gemini-1.")) {
+            return AppConfig.GEMINI_MODEL
+        }
+        return stored
     }
 
     fun updateThemeMode(mode: ThemeMode) {
@@ -63,6 +97,38 @@ class AppSettings(context: Context) {
         DebugLog.info("SETTINGS", "Vibration ${if (enabled) "ON" else "OFF"}")
     }
 
+    fun updateAutoSyncCalendar(enabled: Boolean) {
+        autoSyncCalendar = enabled
+        prefs.edit { putBoolean(KEY_AUTO_SYNC_CALENDAR, enabled) }
+        DebugLog.info("SETTINGS", "Google Calendar auto-sync ${if (enabled) "ON" else "OFF"}")
+    }
+
+    fun recordCalendarSync(timestampMillis: Long = System.currentTimeMillis()) {
+        lastCalendarSyncMillis = timestampMillis
+        prefs.edit { putLong(KEY_LAST_CALENDAR_SYNC, timestampMillis) }
+    }
+
+    fun updateGeminiApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        geminiApiKey = trimmed
+        prefs.edit { putString(KEY_GEMINI_API_KEY, trimmed) }
+        DebugLog.info("SETTINGS", "Gemini API key ${if (trimmed.isNotEmpty()) "saved" else "cleared"}")
+    }
+
+    fun updateGeminiModel(model: String) {
+        val normalized = model.trim().removePrefix("models/").ifEmpty { AppConfig.GEMINI_MODEL }
+        if (geminiModel == normalized) return
+        geminiModel = normalized
+        prefs.edit { putString(KEY_GEMINI_MODEL, normalized) }
+        DebugLog.info("SETTINGS", "Gemini model set to $normalized")
+    }
+
+    fun updateUseMockExtractor(enabled: Boolean) {
+        useMockExtractor = enabled
+        prefs.edit { putBoolean(KEY_USE_MOCK_EXTRACTOR, enabled) }
+        DebugLog.info("SETTINGS", "Offline Mock XML extractor ${if (enabled) "ENABLED" else "DISABLED (using Gemini AI)"}")
+    }
+
     fun updateShowDebugOverlay(enabled: Boolean) {
         showDebugOverlay = enabled
         prefs.edit { putBoolean(KEY_SHOW_DEBUG_OVERLAY, enabled) }
@@ -80,10 +146,22 @@ class AppSettings(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_VIBRATION = "vibration"
+        private const val KEY_AUTO_SYNC_CALENDAR = "auto_sync_calendar"
+        private const val KEY_LAST_CALENDAR_SYNC = "last_calendar_sync"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_USE_MOCK_EXTRACTOR = "use_mock_extractor"
         private const val KEY_SHOW_DEBUG_OVERLAY = "show_debug_overlay"
         private const val KEY_SHOW_DEBUG_ERROR_BUTTON = "show_debug_error_button"
 
         val TEXT_SCALES = listOf(0.5f, 1.0f, 1.5f)
+
+        val GEMINI_MODEL_OPTIONS = listOf(
+            "gemini-3.8-flash" to "3.8 Flash",
+            "gemini-4-hydrogen" to "4 Hydrogen",
+            "gemini-3.6-flash" to "3.6 Flash",
+            "gemini-3.5-flash-lite" to "3.5 Lite",
+        )
     }
 }
 

@@ -98,7 +98,7 @@ class ScanPipelineTest {
     }
 
     @Test
-    fun slowExtractor_throwsTimeout() {
+    fun slowExtractor_throwsTimeout_whenExplicitPositiveTimeoutConfigured() {
         val slow = object : EventExtractor {
             override val name = "SlowExtractor"
             override val requiresNetwork = false
@@ -111,6 +111,22 @@ class ScanPipelineTest {
         assertThrows(ScanException.Timeout::class.java) {
             runBlocking { pipeline.process(fakeJpeg) }
         }
+    }
+
+    @Test
+    fun defaultZeroTimeout_hasNoTimeLimitForAiResponse() = runBlocking<Unit> {
+        assertEquals(0L, AppConfig.EXTRACTOR_TIMEOUT_MS)
+        val slowAi = object : EventExtractor {
+            override val name = "UnboundedGemini"
+            override val requiresNetwork = false
+            override suspend fun extractJson(jpeg: ByteArray): String {
+                delay(120)
+                return MockData.DEFAULT_LLM_RESPONSE_XML
+            }
+        }
+        val pipeline = ScanPipeline(slowAi, isOnline = { true })
+        val event = pipeline.process(fakeJpeg)
+        assertEquals("Bus Drivers Link Up", event.title)
     }
 
     @Test

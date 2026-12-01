@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -46,9 +47,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Root of the app: Google sign-in, Google Calendar OAuth, camera permissions,
- * gallery photo picker, calendar launcher, text-size scaling, bottom navigation,
- * and the screen switch.
+ * Root of the app: Google sign-in, Google Calendar OAuth & provider sync, Gemini `.xml`
+ * import/export pickers, camera permissions, gallery photo picker, calendar launcher,
+ * text-size scaling, bottom navigation, and the screen switch.
  */
 @Composable
 fun AppRoot(vm: AppViewModel) {
@@ -77,6 +78,81 @@ fun AppRoot(vm: AppViewModel) {
         if (currentScreen != Screen.LOGIN && !hasCameraPermission && !cameraPermissionRequested) {
             cameraPermissionRequested = true
             permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // --- Android Calendar permissions (used for direct Google Calendar provider sync on device accounts)
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.READ_CALENDAR] == true &&
+            grants[Manifest.permission.WRITE_CALENDAR] == true
+        vm.onCalendarPermissionsResult(granted)
+    }
+    LaunchedEffect(vm.pendingCalendarPermissionRequest) {
+        if (vm.pendingCalendarPermissionRequest) {
+            vm.onCalendarPermissionRequestConsumed()
+            calendarPermissionLauncher.launch(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+            )
+        }
+    }
+
+    // --- Gemini `.xml` import & export document pickers
+    val xmlImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            vm.importEventsFromXmlUri(uri)
+        } else {
+            DebugLog.info("XML_IMPORT", "XML file selection cancelled")
+        }
+    }
+    val openXmlImporter: () -> Unit = {
+        xmlImportLauncher.launch(arrayOf("text/xml", "application/xml", "*/*"))
+    }
+
+    val xmlExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/xml"),
+    ) { uri ->
+        if (uri != null) {
+            vm.exportEventsToXmlUri(uri)
+        } else {
+            DebugLog.info("XML_EXPORT", "XML export cancelled")
+        }
+    }
+    val openXmlExporter: () -> Unit = {
+        xmlExportLauncher.launch("social_cal_events.xml")
+    }
+
+    // --- Diagnostic debug log `.txt` file saver & Android share sheet
+    val debugLogExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            vm.exportDebugLogToUri(uri)
+        } else {
+            DebugLog.info("LOG_EXPORT", "Debug log save cancelled")
+        }
+    }
+    val openDebugLogExporter: () -> Unit = {
+        debugLogExportLauncher.launch("social_cal_debug_${System.currentTimeMillis()}.txt")
+    }
+    val shareDebugLog: () -> Unit = {
+        coroutineScope.launch {
+            val logText = withContext(Dispatchers.IO) {
+                DebugLog.readFullLogText(maxChars = 120_000)
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Social-CAL Debug Log")
+                putExtra(Intent.EXTRA_TEXT, logText.ifBlank { "Brak zapisanych logów." })
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(sendIntent, "Udostępnij logi diagnostyczne"))
+            }.onFailure { e ->
+                DebugLog.warn("LOG_SHARE", "Could not open share chooser: ${e.message}", e)
+            }
         }
     }
 
@@ -276,10 +352,17 @@ fun AppRoot(vm: AppViewModel) {
                                 vm = vm,
                                 onViewInCalendar = openCalendarAt,
                                 onOpenSystemCalendar = openSystemCalendar,
+                                onSyncGoogleCalendar = { vm.syncWithGoogleCalendar() },
+                                onImportXml = openXmlImporter,
                             )
                             Screen.SETTINGS -> SettingsScreen(
                                 vm = vm,
                                 onConnectCalendar = { vm.requestCalendarAccess() },
+                                onSyncCalendar = { vm.syncWithGoogleCalendar() },
+                                onImportXml = openXmlImporter,
+                                onExportXml = openXmlExporter,
+                                onSaveDebugLog = openDebugLogExporter,
+                                onShareDebugLog = shareDebugLog,
                                 onSignOut = {
                                     coroutineScope.launch {
                                         GoogleAuthClient.signOut(context)
@@ -336,6 +419,8 @@ fun AppRoot(vm: AppViewModel) {
                         onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         onPickFromGallery = openGalleryPicker,
                         onShutter = capturePhoto,
+                        onSaveDebugLog = openDebugLogExporter,
+                        onShareDebugLog = shareDebugLog,
                     )
                     Screen.WRAP_UP -> WrapUpScreen(vm)
                     Screen.SUCCESS -> SuccessScreen(vm, onOpenCalendar = { vm.lastSavedEvent?.let(openCalendarAt) })
@@ -345,18 +430,40 @@ fun AppRoot(vm: AppViewModel) {
     }
 }
 
+private const val GALLERY_MAX_DIMENSION_PX = 1600
+
+/**
+ * Decodes a gallery image directly at (close to) the target size instead of decoding the full
+ * camera resolution first (a 50 MP photo would otherwise allocate ~200 MB before scaling).
+ */
 private fun decodeBitmapFromUri(context: Context, uri: Uri): Bitmap? {
     val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val source = ImageDecoder.createSource(context.contentResolver, uri)
-        ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val largest = maxOf(info.size.width, info.size.height)
+            if (largest > GALLERY_MAX_DIMENSION_PX) {
+                val ratio = GALLERY_MAX_DIMENSION_PX.toFloat() / largest
+                decoder.setTargetSize(
+                    (info.size.width * ratio).toInt().coerceAtLeast(1),
+                    (info.size.height * ratio).toInt().coerceAtLeast(1),
+                )
+            }
         }
     } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        var sampleSize = 1
+        val largest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (largest / (sampleSize * 2) >= GALLERY_MAX_DIMENSION_PX) sampleSize *= 2
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOptions)
         }
     } ?: return null
-    val scaled = ImageCompressor.scaleDown(raw, 1600)
+    val scaled = ImageCompressor.scaleDown(raw, GALLERY_MAX_DIMENSION_PX)
     if (scaled !== raw) raw.recycle()
     return scaled
 }

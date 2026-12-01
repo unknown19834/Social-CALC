@@ -2,6 +2,7 @@ package com.example.myapplication
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 private val POLISH_MONTHS = listOf(
@@ -52,13 +59,16 @@ private val POLISH_WEEKDAYS = listOf("Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd")
 
 /**
  * "Kalendarz" tab: interactive monthly calendar marking scanned events with green dots,
- * day/month filtering, and direct launch into the system calendar app.
+ * Google Calendar synchronization + Gemini `.xml` import, day/month filtering, and direct
+ * launch into the system calendar app.
  */
 @Composable
 fun CalendarScreen(
     vm: AppViewModel,
     onViewInCalendar: (EventEntity) -> Unit,
     onOpenSystemCalendar: () -> Unit,
+    onSyncGoogleCalendar: () -> Unit,
+    onImportXml: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val todayCal = remember { Calendar.getInstance() }
@@ -76,7 +86,9 @@ fun CalendarScreen(
     var displayedMonth by remember { mutableIntStateOf(todayCal.get(Calendar.MONTH)) } // 0-based
     var selectedDateIso by remember { mutableStateOf<String?>(null) }
 
-    val eventsByDate = remember(vm.history) { vm.history.groupBy { it.date } }
+    // Only the set of dates is needed for the green dots -> no per-date list allocations (groupBy)
+    val eventDates = remember(vm.history) { vm.history.mapTo(HashSet()) { it.date } }
+    val syncedCount = remember(vm.history) { vm.history.count { it.isSyncedWithGoogle } }
     val monthPrefix = remember(displayedYear, displayedMonth) {
         String.format(Locale.US, "%04d-%02d-", displayedYear, displayedMonth + 1)
     }
@@ -99,7 +111,7 @@ fun CalendarScreen(
             showLogo = false,
             trailing = {
                 StatusPill(
-                    label = if (vm.calendarAuthorized) "Połączono" else "Lokalny",
+                    label = if (vm.calendarAuthorized) "Google Sync" else "Lokalny",
                     color = if (vm.calendarAuthorized) AppColors.AccentGreen else AppColors.TextSecondary,
                 )
             },
@@ -110,13 +122,27 @@ fun CalendarScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            item(key = "sync_card", contentType = "sync_card") {
+                GoogleCalendarSyncCard(
+                    totalCount = vm.history.size,
+                    syncedCount = syncedCount,
+                    lastSyncMillis = vm.settings.lastCalendarSyncMillis,
+                    isSyncing = vm.isSyncingCalendar,
+                    statusMessage = vm.syncStatusMessage,
+                    statusIsError = vm.syncStatusIsError,
+                    onSyncNow = onSyncGoogleCalendar,
+                    onImportXml = onImportXml,
+                    onDismissStatus = vm::dismissSyncStatus,
+                )
+            }
+
             item(key = "month_card", contentType = "month_card") {
                 MonthCalendarCard(
                     year = displayedYear,
                     monthZeroBased = displayedMonth,
                     todayIso = todayIso,
                     selectedDateIso = selectedDateIso,
-                    eventDates = eventsByDate.keys,
+                    eventDates = eventDates,
                     onPrevMonth = {
                         if (displayedMonth == 0) {
                             displayedMonth = 11
@@ -215,6 +241,158 @@ fun CalendarScreen(
                     onClick = onOpenSystemCalendar,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleCalendarSyncCard(
+    totalCount: Int,
+    syncedCount: Int,
+    lastSyncMillis: Long,
+    isSyncing: Boolean,
+    statusMessage: String?,
+    statusIsError: Boolean,
+    onSyncNow: () -> Unit,
+    onImportXml: () -> Unit,
+    onDismissStatus: () -> Unit,
+) {
+    val lastSyncLabel = remember(lastSyncMillis) {
+        if (lastSyncMillis <= 0L) {
+            "Jeszcze nie synchronizowano"
+        } else {
+            "Ostatnia synchr.: ${EventFormats.format("dd.MM HH:mm", Date(lastSyncMillis))}"
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = AppColors.Surface,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, AppColors.BorderLight),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Synchronizacja Google Calendar",
+                        style = appText(15.sp, FontWeight.Bold, AppColors.TextPrimary),
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = lastSyncLabel,
+                        style = appText(12.sp, color = AppColors.TextSecondary),
+                    )
+                }
+                StatusPill(
+                    label = "$syncedCount / $totalCount",
+                    color = AppColors.AccentGreen,
+                    backgroundColor = AppColors.SoftGreen,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    color = AppColors.PrimaryGreen,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isSyncing, onClick = onSyncNow)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudSync,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isSyncing) "SYNCHRONIZACJA..." else "SYNCHRONIZUJ",
+                            style = appText(12.5.sp, FontWeight.Bold, Color.White, letterSpacing = 0.4.sp),
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = AppColors.ScanBoxBg,
+                    border = BorderStroke(1.dp, AppColors.BorderField),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable(enabled = !isSyncing, onClick = onImportXml)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.UploadFile,
+                            contentDescription = "Importuj .xml",
+                            tint = AppColors.AccentGreen,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = ".XML",
+                            style = appText(12.5.sp, FontWeight.Bold, AppColors.AccentGreen),
+                        )
+                    }
+                }
+            }
+
+            if (!statusMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                val bannerBg = if (statusIsError) AppColors.ErrorBg else AppColors.SoftGreen
+                val bannerFg = if (statusIsError) AppColors.Error else AppColors.AccentGreen
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bannerBg)
+                        .border(1.dp, bannerFg.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = statusMessage,
+                        style = appText(12.sp, FontWeight.Medium, bannerFg),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Zamknij komunikat",
+                        tint = bannerFg,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable(onClick = onDismissStatus),
+                    )
+                }
             }
         }
     }

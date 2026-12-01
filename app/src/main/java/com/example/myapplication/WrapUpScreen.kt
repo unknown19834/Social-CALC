@@ -93,10 +93,28 @@ fun WrapUpScreen(vm: AppViewModel) {
                 border = BorderStroke(1.dp, AppColors.BorderLight),
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = "Sprawdź i popraw dane odczytane z plakatu",
-                        style = appText(13.5.sp, color = AppColors.TextSecondary),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Sprawdź dane odczytane ze zdjęcia",
+                            style = appText(13.5.sp, color = AppColors.TextSecondary),
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (form.sourceFormat == "xml") {
+                            StatusPill(
+                                label = if (vm.extraEventsFromScan.isNotEmpty()) {
+                                    "Gemini .xml (+${vm.extraEventsFromScan.size})"
+                                } else {
+                                    "Gemini .xml"
+                                },
+                                color = AppColors.AccentGreen,
+                                backgroundColor = AppColors.SoftGreen,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(16.dp))
 
                     LabeledField("NAZWA WYDARZENIA", form.title, placeholder = "Tytuł wydarzenia") { value ->

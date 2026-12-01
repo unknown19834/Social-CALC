@@ -15,10 +15,6 @@ import kotlinx.coroutines.flow.Flow
  *
  * - `suspend fun`  -> runs on Room's background thread, call it from a coroutine
  * - `Flow<...>`    -> a live query: emits a new list every time the table changes
- *
- * New query = new function here, e.g.
- *   @Query("SELECT * FROM events WHERE saved = 0")
- *   suspend fun getNotSaved(): List<EventEntity>
  */
 @Dao
 abstract class EventDao {
@@ -32,7 +28,21 @@ abstract class EventDao {
     @Query("SELECT * FROM events ORDER BY created_at DESC, id DESC")
     abstract suspend fun getAll(): List<EventEntity>
 
-    /** Live list for the History screen – updates automatically after insert / markSaved. */
+    /** Events not yet synced to Google Calendar (chronological oldest-first order). */
+    @Query(
+        "SELECT * FROM events WHERE saved = 0 OR google_event_id IS NULL OR google_event_id = '' " +
+            "ORDER BY created_at ASC, id ASC",
+    )
+    abstract suspend fun getUnsynced(): List<EventEntity>
+
+    /** Deduplication lookup used when importing `.xml` files or syncing. */
+    @Query(
+        "SELECT * FROM events WHERE LOWER(title) = LOWER(:title) AND date = :date " +
+            "AND ((time IS NULL AND :time IS NULL) OR time = :time) LIMIT 1",
+    )
+    abstract suspend fun findMatching(title: String, date: String, time: String?): EventEntity?
+
+    /** Live list for the History screen – updates automatically after insert / markSaved / markSynced. */
     @Query("SELECT * FROM events ORDER BY created_at DESC, id DESC")
     abstract fun observeAll(): Flow<List<EventEntity>>
 
@@ -46,6 +56,10 @@ abstract class EventDao {
     @Query("UPDATE events SET saved = :saved WHERE id = :id")
     abstract suspend fun markSaved(id: Long, saved: Boolean): Int
 
+    /** Marks an event as synced with Google Calendar and stores its remote identifier + sync timestamp. */
+    @Query("UPDATE events SET saved = 1, google_event_id = :googleEventId, synced_at = :syncedAt WHERE id = :id")
+    abstract suspend fun markSynced(id: Long, googleEventId: String, syncedAt: Long): Int
+
     @Query("DELETE FROM events")
     abstract suspend fun deleteAll()
 
@@ -54,5 +68,22 @@ abstract class EventDao {
     open suspend fun reseed(seed: List<EventEntity>) {
         deleteAll()
         insertAll(seed)
+    }
+
+    /**
+     * Inserts every draft that does not already exist (same title/date/time) in ONE transaction:
+     * a single SQLite commit/fsync and a single Room `observeAll()` re-emission for the whole
+     * batch, instead of one per event. Also de-duplicates within the batch itself.
+     *
+     * @return the inserted entities with their generated ids (skipped duplicates are omitted).
+     */
+    @Transaction
+    open suspend fun insertSkippingDuplicates(drafts: List<EventEntity>): List<EventEntity> {
+        val inserted = ArrayList<EventEntity>(drafts.size)
+        for (draft in drafts) {
+            if (findMatching(draft.title, draft.date, draft.time) != null) continue
+            inserted.add(draft.copy(id = insert(draft)))
+        }
+        return inserted
     }
 }

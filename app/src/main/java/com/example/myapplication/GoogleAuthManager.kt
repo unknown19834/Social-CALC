@@ -44,13 +44,17 @@ data class GoogleUser(
     val initials: String
         get() {
             val source = displayName.ifBlank { email }.trim()
-            val parts = source.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val parts = source.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             return when {
                 parts.size >= 2 -> "${parts.first().first()}${parts.last().first()}".uppercase()
                 source.isNotEmpty() -> source.take(2).uppercase()
                 else -> "G"
             }
         }
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
+    }
 }
 
 sealed interface GoogleSignInResult {
@@ -123,6 +127,8 @@ class GoogleAuthStore(context: Context) {
  */
 object GoogleAuthClient {
 
+    private val SECURE_RANDOM = SecureRandom()
+
     fun resolveWebClientId(): String =
         AppConfig.GOOGLE_WEB_CLIENT_ID.trim().ifBlank { BuildConfig.GOOGLE_WEB_CLIENT_ID.trim() }
 
@@ -143,7 +149,7 @@ object GoogleAuthClient {
     /** Cryptographically random hex nonce for Google ID token replay protection. */
     fun generateSecureNonce(byteLength: Int = 32): String {
         val bytes = ByteArray(byteLength)
-        SecureRandom().nextBytes(bytes)
+        SECURE_RANDOM.nextBytes(bytes)
         return buildString(byteLength * 2) {
             for (b in bytes) {
                 val hex = (b.toInt() and 0xFF).toString(16)

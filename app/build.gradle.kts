@@ -17,6 +17,10 @@ val googleWebClientId = localProps.getProperty("GOOGLE_WEB_CLIENT_ID", "")
     .trim()
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val geminiApiKey = localProps.getProperty("GEMINI_API_KEY", System.getenv("GEMINI_API_KEY") ?: "")
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 android {
     namespace = "com.example.myapplication"
@@ -33,6 +37,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
     }
 
     buildTypes {

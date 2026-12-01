@@ -15,11 +15,23 @@ object CalendarHelper {
     fun startMillis(event: EventEntity): Long =
         EventFormats.startMillis(event.date, event.time) ?: System.currentTimeMillis()
 
+    fun endMillis(event: EventEntity): Long {
+        val computed = EventFormats.endMillis(
+            isoDate = event.date,
+            isoTime = event.time,
+            isoEndTime = event.endTime,
+            defaultDurationMs = AppConfig.DEFAULT_EVENT_DURATION_MS,
+        )
+        if (computed != null) return computed
+        val start = startMillis(event)
+        return if (event.time == null) start + ONE_DAY_MS else start + AppConfig.DEFAULT_EVENT_DURATION_MS
+    }
+
     /** Opens the calendar's "new event" screen pre-filled with the event. */
     fun buildInsertIntent(event: EventEntity): Intent {
         val start = startMillis(event)
         val allDay = event.time == null
-        val end = if (allDay) start + ONE_DAY_MS else start + AppConfig.DEFAULT_EVENT_DURATION_MS
+        val end = endMillis(event)
         return Intent(Intent.ACTION_INSERT)
             .setData(CalendarContract.Events.CONTENT_URI)
             .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)

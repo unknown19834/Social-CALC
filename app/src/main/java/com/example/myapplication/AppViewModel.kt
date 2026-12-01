@@ -3,6 +3,7 @@ package com.example.myapplication
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,20 +26,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext: Application = application
 
+    init {
+        DebugLog.init(application)
+    }
+
     val settings = AppSettings(application)
     private val authStore = GoogleAuthStore(application)
 
     /** Room DAO – every database operation goes through it (see EventDao.kt). */
     private val eventDao = EventDatabase.get(application).eventDao()
-    private val extractor: EventExtractor = ExtractorFactory.create()
+    private val extractor: EventExtractor = ExtractorFactory.create(
+        context = application,
+        settings = settings,
+        onXmlReceived = ::persistGeminiResponseXml,
+    )
     private val pipeline = ScanPipeline(extractor = extractor, isOnline = { checkOnline() })
 
     val extractorName: String get() = extractor.name
 
-    // --- Google authentication & Calendar OAuth state
+    // --- Google authentication & Calendar OAuth / Sync state
     var currentUser by mutableStateOf(authStore.loadUser())
         private set
-    var calendarAuthorized by mutableStateOf(authStore.isCalendarAuthorized())
+    var calendarAuthorized by mutableStateOf(
+        authStore.isCalendarAuthorized() || GoogleCalendarSyncManager.hasCalendarPermissions(application),
+    )
         private set
 
     /** In-memory Google ID token (sent to backend / Gemini in final version; never saved to prefs). */
@@ -57,6 +68,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var pendingCalendarAuthRequest by mutableStateOf(false)
         private set
+    var pendingCalendarPermissionRequest by mutableStateOf(false)
+        private set
+
+    // --- Google Calendar Sync & Gemini XML state
+    var isSyncingCalendar by mutableStateOf(false)
+        private set
+    var syncStatusMessage by mutableStateOf<String?>(null)
+        private set
+    var syncStatusIsError by mutableStateOf(false)
+        private set
+    /** Absolute path to the latest `.xml` file returned by Gemini during photo analysis. */
+    var lastGeminiXmlPath by mutableStateOf<String?>(null)
+        private set
+    /** Additional events when Gemini recognizes more than 1 event on the same poster `.xml`. */
+    var extraEventsFromScan by mutableStateOf<List<ExtractedEvent>>(emptyList())
+        private set
 
     var screen by mutableStateOf(if (currentUser != null) Screen.SCAN else Screen.LOGIN)
         private set
@@ -74,6 +101,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var errorCode by mutableStateOf("")
         private set
+    /** Status feedback shown after exporting or clearing the diagnostic debug log file. */
+    var logStatusMessage by mutableStateOf<String?>(null)
+        private set
     var lastSavedEvent by mutableStateOf<EventEntity?>(null)
         private set
     var history by mutableStateOf<List<EventEntity>>(emptyList())
@@ -88,6 +118,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
     private var screenBeforeSettings = Screen.SCAN
     private var calendarOpenedFromHistory = false
+    private var resumeSyncAfterAuth = false
+    private var forceResyncAfterAuth = false
 
     init {
         DebugLog.info(
@@ -100,7 +132,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Room Flow: the History list updates itself whenever the table changes
-     * (new scan, "saved" status, reseed) – no manual reloading needed.
+     * (new scan, "saved" status, Google Calendar sync, XML import, reseed).
      */
     private fun observeHistory() {
         viewModelScope.launch {
@@ -136,7 +168,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
                 DebugLog.ok("AUTH", "Signed in as ${result.user.email} (${result.user.authMode})")
                 screen = Screen.SCAN
-                // For full OAuth sign-in, request Google Calendar API scope right away.
                 if (result.user.authMode == GoogleAuthMode.OAUTH) {
                     requestCalendarAccess()
                 }
@@ -180,6 +211,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             calendarAuthorized = true
             authStore.saveCalendarAuthorized(true)
             DebugLog.ok("CALENDAR_AUTH", "Demo mode: Google Calendar scope simulated as granted")
+            if (resumeSyncAfterAuth) {
+                resumeSyncAfterAuth = false
+                syncWithGoogleCalendar(forceResyncAll = forceResyncAfterAuth)
+            }
+            return
+        }
+        if (user.authMode == GoogleAuthMode.DEVICE_ACCOUNT && !GoogleAuthClient.isConfigured()) {
+            // Device account without Web Client ID: request Android CalendarContract permissions
+            isAuthorizingCalendar = true
+            authError = null
+            pendingCalendarPermissionRequest = true
+            DebugLog.info("CALENDAR_AUTH", "Requesting Android Calendar permissions for device Google account")
             return
         }
         isAuthorizingCalendar = true
@@ -192,6 +235,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pendingCalendarAuthRequest = false
     }
 
+    fun onCalendarPermissionRequestConsumed() {
+        pendingCalendarPermissionRequest = false
+    }
+
     fun onCalendarAuthorized(accessToken: String?) {
         isAuthorizingCalendar = false
         calendarAccessToken = accessToken
@@ -199,12 +246,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         authError = null
         authStore.saveCalendarAuthorized(true)
         DebugLog.ok("CALENDAR_AUTH", "Google Calendar OAuth granted (token=${if (accessToken != null) "ready" else "pending"})")
+        if (resumeSyncAfterAuth) {
+            val force = forceResyncAfterAuth
+            resumeSyncAfterAuth = false
+            forceResyncAfterAuth = false
+            syncWithGoogleCalendar(forceResyncAll = force)
+        }
     }
 
     fun onCalendarAuthFailed(message: String) {
         isAuthorizingCalendar = false
+        resumeSyncAfterAuth = false
+        forceResyncAfterAuth = false
         authError = message
+        syncStatusMessage = message
+        syncStatusIsError = true
         DebugLog.warn("CALENDAR_AUTH", message)
+    }
+
+    fun onCalendarPermissionsResult(granted: Boolean) {
+        isAuthorizingCalendar = false
+        if (granted) {
+            calendarAuthorized = true
+            authStore.saveCalendarAuthorized(true)
+            authError = null
+            DebugLog.ok("CALENDAR_AUTH", "Android Calendar permissions granted")
+            if (resumeSyncAfterAuth) {
+                val force = forceResyncAfterAuth
+                resumeSyncAfterAuth = false
+                forceResyncAfterAuth = false
+                syncWithGoogleCalendar(forceResyncAll = force)
+            }
+        } else {
+            resumeSyncAfterAuth = false
+            forceResyncAfterAuth = false
+            val msg = "Brak uprawnień do kalendarza – włącz uprawnienie Kalendarz, aby synchronizować bezpośrednio."
+            syncStatusMessage = msg
+            syncStatusIsError = true
+            DebugLog.warn("CALENDAR_AUTH", msg)
+        }
     }
 
     fun signOut() {
@@ -218,11 +298,258 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         calendarAuthorized = false
         isSigningIn = false
         isAuthorizingCalendar = false
+        isSyncingCalendar = false
         authError = null
+        syncStatusMessage = null
+        syncStatusIsError = false
         capturedBitmap = null
         form = WrapUpForm.EMPTY
         screen = Screen.LOGIN
         DebugLog.info("AUTH", "Signed out ($email)")
+    }
+
+    // ---------------------------------------------------------------- Google Calendar Sync & Gemini XML
+
+    fun dismissSyncStatus() {
+        syncStatusMessage = null
+        syncStatusIsError = false
+    }
+
+    /**
+     * Synchronizes app events in Room with the user's Google Calendar
+     * (via Google Calendar REST API v3, Android CalendarContract Google account, or Demo mode).
+     */
+    fun syncWithGoogleCalendar(forceResyncAll: Boolean = false) {
+        if (isSyncingCalendar) return
+
+        if (!GoogleCalendarSyncManager.canSyncImmediately(appContext, currentUser, calendarAccessToken)) {
+            resumeSyncAfterAuth = true
+            forceResyncAfterAuth = forceResyncAll
+            when (GoogleCalendarSyncManager.requiredAuthorization(currentUser)) {
+                SyncAuthRequirement.OAUTH_CONSENT -> requestCalendarAccess()
+                SyncAuthRequirement.CALENDAR_PERMISSION -> {
+                    isAuthorizingCalendar = true
+                    pendingCalendarPermissionRequest = true
+                }
+            }
+            return
+        }
+
+        isSyncingCalendar = true
+        syncStatusMessage = null
+        syncStatusIsError = false
+
+        viewModelScope.launch {
+            try {
+                val summary = GoogleCalendarSyncManager.syncAllEvents(
+                    context = appContext,
+                    dao = eventDao,
+                    user = currentUser,
+                    accessToken = calendarAccessToken,
+                    forceResyncAll = forceResyncAll,
+                )
+
+                if (summary.authRequirement != null) {
+                    calendarAccessToken = null
+                    resumeSyncAfterAuth = true
+                    forceResyncAfterAuth = forceResyncAll
+                    if (summary.authRequirement == SyncAuthRequirement.OAUTH_CONSENT) {
+                        requestCalendarAccess()
+                    } else {
+                        pendingCalendarPermissionRequest = true
+                    }
+                    return@launch
+                }
+
+                calendarAuthorized = true
+                authStore.saveCalendarAuthorized(true)
+                settings.recordCalendarSync(summary.timestampMillis)
+                syncStatusMessage = summary.toUserMessage()
+                syncStatusIsError = summary.failedCount > 0 && summary.totalProcessed == 0
+
+                Haptics.vibrate(
+                    appContext,
+                    settings.vibrationEnabled,
+                    if (syncStatusIsError) Haptics.Kind.ERROR else Haptics.Kind.SUCCESS,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                syncStatusMessage = "Błąd synchronizacji: ${e.message}"
+                syncStatusIsError = true
+                DebugLog.fail("GCAL_SYNC", "Unexpected sync failure: ${e.message}", e)
+            } finally {
+                isSyncingCalendar = false
+            }
+        }
+    }
+
+    /** Imports recognised events from a `.xml` file URI (e.g. returned by Gemini) and optionally syncs them. */
+    fun importEventsFromXmlUri(uri: Uri) {
+        if (isSyncingCalendar) return
+        isSyncingCalendar = true
+        syncStatusMessage = null
+        syncStatusIsError = false
+
+        viewModelScope.launch {
+            try {
+                val parsedEvents = withContext(Dispatchers.IO) {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: throw ScanException.Parse("Nie można otworzyć wybranego pliku .xml.")
+                    stream.use { EventXmlParser.parseStream(it, validateAll = true) }
+                }
+                handleImportedXmlEvents(parsedEvents, sourceLabel = "pliku .xml")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ScanException) {
+                syncStatusMessage = "Błąd odczytu .xml: ${e.userMessage}"
+                syncStatusIsError = true
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.ERROR)
+                DebugLog.fail("XML_IMPORT", e.userMessage, e)
+            } catch (e: Exception) {
+                syncStatusMessage = "Nie udało się wczytać pliku .xml: ${e.message}"
+                syncStatusIsError = true
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.ERROR)
+                DebugLog.fail("XML_IMPORT", "XML import failed: ${e.message}", e)
+            } finally {
+                isSyncingCalendar = false
+            }
+        }
+    }
+
+    /** Loads the built-in sample Gemini `.xml` payload to test XML ingestion + Google Calendar sync. */
+    fun importSampleGeminiXml() {
+        if (isSyncingCalendar) return
+        isSyncingCalendar = true
+        syncStatusMessage = null
+        syncStatusIsError = false
+
+        viewModelScope.launch {
+            try {
+                val parsedEvents = withContext(Dispatchers.Default) {
+                    EventXmlParser.parseMultiple(MockData.SAMPLE_GEMINI_EVENTS_XML, validateAll = true)
+                }
+                handleImportedXmlEvents(parsedEvents, sourceLabel = "przykładowego pliku Gemini .xml")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                syncStatusMessage = "Błąd importu przykładowego .xml: ${e.message}"
+                syncStatusIsError = true
+                DebugLog.fail("XML_IMPORT", "Sample XML import failed: ${e.message}", e)
+            } finally {
+                isSyncingCalendar = false
+            }
+        }
+    }
+
+    private suspend fun handleImportedXmlEvents(
+        parsedEvents: List<ExtractedEvent>,
+        sourceLabel: String,
+    ) {
+        val importResult = GoogleCalendarSyncManager.importExtractedEvents(eventDao, parsedEvents)
+        val addedCount = importResult.insertedEvents.size
+        val dupCount = importResult.skippedDuplicates
+
+        if (addedCount > 0 &&
+            settings.autoSyncCalendar &&
+            GoogleCalendarSyncManager.canSyncImmediately(appContext, currentUser, calendarAccessToken)
+        ) {
+            var syncedCount = 0
+            for (entity in importResult.insertedEvents) {
+                val outcome = GoogleCalendarSyncManager.syncSingleEvent(
+                    context = appContext,
+                    dao = eventDao,
+                    event = entity,
+                    user = currentUser,
+                    accessToken = calendarAccessToken,
+                )
+                if (outcome is SingleEventSyncOutcome.Synced) syncedCount++
+            }
+            if (syncedCount > 0) {
+                settings.recordCalendarSync()
+            }
+            syncStatusMessage = buildString {
+                append("Wczytano $addedCount wydarzeń z $sourceLabel")
+                if (syncedCount > 0) append(" i zsynchronizowano ($syncedCount) z Google Calendar")
+                if (dupCount > 0) append(" · pominięto duplikaty: $dupCount")
+                append(".")
+            }
+        } else {
+            syncStatusMessage = when {
+                addedCount > 0 && dupCount > 0 ->
+                    "Wczytano $addedCount nowych wydarzeń z $sourceLabel (pominięto duplikaty: $dupCount)."
+                addedCount > 0 ->
+                    "Wczytano $addedCount nowych wydarzeń z $sourceLabel."
+                else ->
+                    "Wszystkie wydarzenia z $sourceLabel ($dupCount) znajdują się już w aplikacji."
+            }
+        }
+        syncStatusIsError = false
+        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+    }
+
+    /** Exports all events stored in Room to a Gemini-compatible UTF-8 `.xml` file URI. */
+    fun exportEventsToXmlUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val events = eventDao.getAll()
+                    val xml = EventXmlParser.toXml(events)
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IllegalStateException("Nie można zapisać pliku .xml w wybranej lokalizacji.")
+                    out.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(xml)
+                    }
+                    events.size
+                }
+                syncStatusMessage = "Wyeksportowano $count wydarzeń do pliku .xml."
+                syncStatusIsError = false
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+                DebugLog.ok("XML_EXPORT", "Exported $count events to XML")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                syncStatusMessage = "Błąd eksportu .xml: ${e.message}"
+                syncStatusIsError = true
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.ERROR)
+                DebugLog.fail("XML_EXPORT", "Could not export XML: ${e.message}", e)
+            }
+        }
+    }
+
+    /** Writes the complete persistent diagnostic log (`social_cal_debug.log`) to the user-chosen URI. */
+    fun exportDebugLogToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val charCount = withContext(Dispatchers.IO) {
+                    val content = DebugLog.readFullLogText()
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IllegalStateException("Nie można zapisać pliku logów w wybranej lokalizacji.")
+                    out.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(content)
+                    }
+                    content.length
+                }
+                logStatusMessage = "Zapisano pełne logi diagnostyczne (${charCount / 1024} KB)."
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+                DebugLog.ok("LOG_EXPORT", "Exported debug log ($charCount chars) to $uri")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logStatusMessage = "Błąd zapisu logów: ${e.message}"
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.ERROR)
+                DebugLog.fail("LOG_EXPORT", "Could not export debug log: ${e.message}", e)
+            }
+        }
+    }
+
+    fun clearDebugLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            DebugLog.clearAllLogs()
+            withContext(Dispatchers.Main) {
+                logStatusMessage = "Wyczyszczono plik logów diagnostycznych."
+            }
+        }
     }
 
     // ---------------------------------------------------------------- self-test
@@ -239,15 +566,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             DebugLog.fail("SELFTEST", "Database error: ${e.message}", e)
         }
-        if (CalendarHelper.isCalendarAvailable(appContext)) {
+        // PackageManager + ConnectivityManager are binder IPC calls -> keep them off the main thread
+        val (calendarAvailable, online) = withContext(Dispatchers.IO) {
+            CalendarHelper.isCalendarAvailable(appContext) to NetworkChecker.isOnline(appContext)
+        }
+        if (calendarAvailable) {
             DebugLog.ok("SELFTEST", "Calendar app available (ACTION_INSERT)")
         } else {
             DebugLog.warn("SELFTEST", "No calendar app found for ACTION_INSERT")
         }
-        if (NetworkChecker.isOnline(appContext)) {
+        if (online) {
             DebugLog.ok("SELFTEST", "Network available")
         } else {
-            DebugLog.warn("SELFTEST", "Offline (mock extractor does not need network)")
+            DebugLog.warn("SELFTEST", "Offline (Gemini AI requires internet)")
+        }
+        if (GeminiConfig.isConfigured(settings.geminiApiKey)) {
+            DebugLog.ok("SELFTEST", "Gemini API key configured (${settings.geminiModel})")
+        } else {
+            DebugLog.warn("SELFTEST", "No GEMINI_API_KEY set yet -> configure in Ustawienia or local.properties")
         }
     }
 
@@ -263,6 +599,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onPhotoCaptured(bitmap: Bitmap) {
         if (screen == Screen.PROCESSING) return
         capturedBitmap = bitmap
+        extraEventsFromScan = emptyList()
         scanProgress = ScanPipeline.Progress.START
         screen = Screen.PROCESSING
         DebugLog.ok("CAPTURE", "Photo captured (${bitmap.width}x${bitmap.height})")
@@ -308,7 +645,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         form = transform(form)
     }
 
-    /** "Add to calendar": validate -> save in DB (not saved yet) -> open system calendar. */
+    /**
+     * "Add to calendar": validate -> save in Room -> sync directly with Google Calendar when
+     * auto-sync is authorized, otherwise hand off to the system calendar app (`ACTION_INSERT`).
+     */
     fun addToCalendar() {
         if (isSaving) return
         val event = try {
@@ -321,14 +661,64 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         isSaving = true
         val bitmap = capturedBitmap
+        val extraEvents = extraEventsFromScan
         viewModelScope.launch {
             try {
                 val thumbnailPath = withContext(Dispatchers.IO) { saveThumbnail(bitmap) }
                 val draft = EventEntity.fromExtracted(event, thumbnailPath = thumbnailPath)
                 val entity = draft.copy(id = eventDao.insert(draft))
-                DebugLog.ok("DATABASE", "Event #${entity.id} stored (status: not saved in calendar yet)")
+                DebugLog.ok("DATABASE", "Event #${entity.id} stored")
+
+                // If Gemini returned multiple <event> items in the same .xml file, import the remaining ones too
+                val extraEntities = if (extraEvents.isNotEmpty()) {
+                    GoogleCalendarSyncManager.importExtractedEvents(eventDao, extraEvents).insertedEvents
+                } else {
+                    emptyList()
+                }
+                extraEventsFromScan = emptyList()
+
                 lastSavedEvent = entity
                 calendarOpenedFromHistory = false
+
+                if (settings.autoSyncCalendar &&
+                    AppConfig.SIMULATED_ERROR != SimulatedError.NO_CALENDAR_APP &&
+                    GoogleCalendarSyncManager.canSyncImmediately(appContext, currentUser, calendarAccessToken)
+                ) {
+                    when (val outcome = GoogleCalendarSyncManager.syncSingleEvent(
+                        context = appContext,
+                        dao = eventDao,
+                        event = entity,
+                        user = currentUser,
+                        accessToken = calendarAccessToken,
+                    )) {
+                        is SingleEventSyncOutcome.Synced -> {
+                            for (extra in extraEntities) {
+                                GoogleCalendarSyncManager.syncSingleEvent(
+                                    context = appContext,
+                                    dao = eventDao,
+                                    event = extra,
+                                    user = currentUser,
+                                    accessToken = calendarAccessToken,
+                                )
+                            }
+                            lastSavedEvent = outcome.event
+                            calendarAuthorized = true
+                            authStore.saveCalendarAuthorized(true)
+                            settings.recordCalendarSync()
+                            val extraSuffix = if (extraEntities.isNotEmpty()) " (+${extraEntities.size} z .xml)" else ""
+                            syncStatusMessage = "Zsynchronizowano '${outcome.event.title}'$extraSuffix z ${outcome.backend}."
+                            syncStatusIsError = false
+                            Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+                            screen = Screen.SUCCESS
+                            DebugLog.ok("FLOW", "Full flow finished with direct Google Calendar sync")
+                            return@launch
+                        }
+                        else -> {
+                            DebugLog.warn("GCAL_SYNC", "Direct sync unavailable, falling back to ACTION_INSERT")
+                        }
+                    }
+                }
+
                 requestCalendarInsert(entity)
             } catch (e: ScanException) {
                 showError(e)
@@ -391,6 +781,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun addToCalendarFromHistory(event: EventEntity) {
         lastSavedEvent = event
         calendarOpenedFromHistory = true
+
+        if (settings.autoSyncCalendar &&
+            AppConfig.SIMULATED_ERROR != SimulatedError.NO_CALENDAR_APP &&
+            GoogleCalendarSyncManager.canSyncImmediately(appContext, currentUser, calendarAccessToken)
+        ) {
+            viewModelScope.launch {
+                when (val outcome = GoogleCalendarSyncManager.syncSingleEvent(
+                    context = appContext,
+                    dao = eventDao,
+                    event = event,
+                    user = currentUser,
+                    accessToken = calendarAccessToken,
+                )) {
+                    is SingleEventSyncOutcome.Synced -> {
+                        lastSavedEvent = outcome.event
+                        settings.recordCalendarSync()
+                        syncStatusMessage = "Zsynchronizowano '${outcome.event.title}' z ${outcome.backend}."
+                        syncStatusIsError = false
+                        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.SUCCESS)
+                    }
+                    else -> {
+                        try {
+                            requestCalendarInsert(event)
+                        } catch (e: ScanException) {
+                            showError(e)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         try {
             requestCalendarInsert(event)
         } catch (e: ScanException) {
@@ -405,7 +827,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openHistory() {
-        // The list is already up to date thanks to observeHistory() (Room Flow).
         screen = Screen.HISTORY
     }
 
@@ -429,6 +850,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissError() {
+        logStatusMessage = null
         screen = Screen.SCAN
     }
 
@@ -475,6 +897,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DebugLog.fail(error.code, error.userMessage, error)
         Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.ERROR)
         screen = Screen.ERROR
+    }
+
+    /**
+     * Persists Gemini's `.xml` response and checks for multi-event posters completely off the UI
+     * thread on [Dispatchers.IO] (also caps archived `.xml` snapshots so storage stays bounded).
+     */
+    private fun persistGeminiResponseXml(xmlContent: String) {
+        val dir = File(appContext.filesDir, "gemini_xml")
+        val latestFile = File(dir, "latest_gemini_event.xml")
+        val archiveFile = File(dir, "gemini_${System.currentTimeMillis()}.xml")
+        lastGeminiXmlPath = latestFile.absolutePath
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsedList = runCatching { EventXmlParser.parseMultiple(xmlContent, validateAll = true) }.getOrNull()
+            val extras = if (parsedList != null && parsedList.size > 1) parsedList.drop(1) else emptyList()
+            withContext(Dispatchers.Main.immediate) {
+                extraEventsFromScan = extras
+            }
+
+            try {
+                dir.mkdirs()
+                latestFile.writeText(xmlContent, Charsets.UTF_8)
+                archiveFile.writeText(xmlContent, Charsets.UTF_8)
+                pruneOldXmlArchives(dir)
+                val eventCount = parsedList?.size ?: 0
+                if (eventCount > 1) {
+                    DebugLog.ok("GEMINI_XML", "Saved ${latestFile.name} ($eventCount events recognized on photo)")
+                } else {
+                    DebugLog.ok("GEMINI_XML", "Saved ${latestFile.name} (${xmlContent.length} chars)")
+                }
+            } catch (e: Exception) {
+                DebugLog.warn("GEMINI_XML", "Could not persist Gemini .xml file: ${e.message}")
+            }
+        }
+    }
+
+    private fun pruneOldXmlArchives(dir: File) {
+        val maxArchives = 30
+        val archives = dir.listFiles { file ->
+            file.isFile && file.name.startsWith("gemini_") && file.name.endsWith(".xml")
+        } ?: return
+        if (archives.size <= maxArchives) return
+        archives.sortByDescending { it.lastModified() }
+        for (i in maxArchives until archives.size) {
+            runCatching { archives[i].delete() }
+        }
     }
 
     private fun saveThumbnail(bitmap: Bitmap?): String? {

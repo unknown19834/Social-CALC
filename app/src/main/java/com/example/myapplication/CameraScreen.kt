@@ -30,21 +30,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -52,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +85,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import java.util.concurrent.Executors
+import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** Background thread for CameraX JPEG/YUV -> Bitmap decoding, scaling, and rotation (keeps UI 60fps). */
+private val CAMERA_CAPTURE_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "SocialCal-CameraCapture").apply { isDaemon = true }
+}
 
 /** Holds the CameraX use case that takes photos. Created once in AppRoot. */
 class CameraController {
@@ -103,6 +116,8 @@ fun CameraScreen(
     onRequestPermission: () -> Unit,
     onPickFromGallery: () -> Unit,
     onShutter: () -> Unit,
+    onSaveDebugLog: () -> Unit = {},
+    onShareDebugLog: () -> Unit = {},
 ) {
     val processing = vm.screen == Screen.PROCESSING
     val error = vm.screen == Screen.ERROR
@@ -133,14 +148,7 @@ fun CameraScreen(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(0x8808120C),
-                            0.2f to Color.Transparent,
-                            0.74f to Color.Transparent,
-                            1f to Color(0xB308120C),
-                        ),
-                    ),
+                    .background(CAMERA_HUD_SCRIM_BRUSH),
             )
         }
 
@@ -235,9 +243,16 @@ fun CameraScreen(
         }
 
         if (error) {
+            val lastErrorDetails by DebugLog.lastErrorDetails.collectAsState()
+            val autoLogPath by DebugLog.logFilePath.collectAsState()
             ErrorOverlay(
                 message = vm.errorMessage,
                 code = vm.errorCode,
+                technicalDetails = lastErrorDetails,
+                autoLogFilePath = autoLogPath,
+                logStatusMessage = vm.logStatusMessage,
+                onSaveDebugLog = onSaveDebugLog,
+                onShareDebugLog = onShareDebugLog,
                 onDismiss = vm::dismissError,
             )
         }
@@ -250,6 +265,14 @@ fun CameraScreen(
         )
     }
 }
+
+/** Constant top/bottom HUD scrim (allocated once instead of on every CameraScreen recomposition). */
+private val CAMERA_HUD_SCRIM_BRUSH = Brush.verticalGradient(
+    0f to Color(0x8808120C),
+    0.2f to Color.Transparent,
+    0.74f to Color.Transparent,
+    1f to Color(0xB308120C),
+)
 
 /** Crisp emerald corner brackets framing the poster. */
 @Composable
@@ -480,13 +503,25 @@ private fun AnimatedProgressPercent(progressState: State<Float>) {
 }
 
 @Composable
-private fun ErrorOverlay(message: String, code: String, onDismiss: () -> Unit) {
+private fun ErrorOverlay(
+    message: String,
+    code: String,
+    technicalDetails: String?,
+    autoLogFilePath: String?,
+    logStatusMessage: String?,
+    onSaveDebugLog: () -> Unit,
+    onShareDebugLog: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showDetails by remember { mutableStateOf(false) }
+
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0x99101914))
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 24.dp),
+            .background(Color(0xB3101914))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -498,11 +533,13 @@ private fun ErrorOverlay(message: String, code: String, onDismiss: () -> Unit) {
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 24.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
                         .background(AppColors.ErrorBg),
                     contentAlignment = Alignment.Center,
@@ -511,27 +548,91 @@ private fun ErrorOverlay(message: String, code: String, onDismiss: () -> Unit) {
                         imageVector = Icons.Outlined.ErrorOutline,
                         contentDescription = "Błąd",
                         tint = AppColors.Error,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = "Błąd skanowania",
-                    style = appText(24.sp, FontWeight.Bold, AppColors.TextPrimary),
+                    style = appText(23.sp, FontWeight.Bold, AppColors.TextPrimary),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = message,
-                    style = appText(14.5.sp, color = AppColors.TextSecondary, lineHeight = 20.sp),
+                    style = appText(14.sp, color = AppColors.TextSecondary, lineHeight = 20.sp),
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 StatusPill(
                     label = "KOD: $code",
                     color = AppColors.Error,
                     backgroundColor = AppColors.ErrorBg,
                 )
-                Spacer(Modifier.height(22.dp))
+
+                if (!technicalDetails.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (showDetails) "Ukryj szczegóły techniczne ▲" else "Pokaż szczegóły techniczne ▼",
+                        style = appText(12.5.sp, FontWeight.SemiBold, AppColors.AccentGreen),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showDetails = !showDetails }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    if (showDetails) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppColors.FieldBg)
+                                .border(1.dp, AppColors.BorderLight, RoundedCornerShape(12.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = technicalDetails,
+                                style = monoText(10.5.sp, color = AppColors.TextPrimary),
+                            )
+                        }
+                    }
+                }
+
+                if (!autoLogFilePath.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Auto-zapis logów: $autoLogFilePath",
+                        style = monoText(9.5.sp, color = AppColors.TextMuted),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                if (!logStatusMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = logStatusMessage,
+                        style = appText(12.5.sp, FontWeight.SemiBold, AppColors.AccentGreen),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                OutlinedGreenButton(
+                    text = "ZAPISZ PEŁNE LOGI (.TXT)",
+                    icon = Icons.Outlined.Download,
+                    onClick = onSaveDebugLog,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedGreenButton(
+                    text = "UDOSTĘPNIJ LOGI",
+                    icon = Icons.Outlined.Share,
+                    onClick = onShareDebugLog,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(10.dp))
                 PrimaryGreenButton(
                     text = "WRÓĆ DO SKANERA",
                     onClick = onDismiss,
@@ -680,33 +781,50 @@ fun takePhoto(
         return
     }
     DebugLog.info("CAPTURE", "Taking picture...")
+    val mainExecutor = ContextCompat.getMainExecutor(context)
     controller.imageCapture.takePicture(
-        ContextCompat.getMainExecutor(context),
+        CAMERA_CAPTURE_EXECUTOR,
         object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                try {
-                    val bitmap = rotateAndScale(image.toBitmap(), image.imageInfo.rotationDegrees)
-                    onCaptured(bitmap)
+                val bitmap = try {
+                    rotateAndScale(image.toBitmap(), image.imageInfo.rotationDegrees)
                 } catch (e: Exception) {
-                    onFailed(e)
+                    mainExecutor.execute { onFailed(e) }
+                    return
                 } finally {
                     image.close()
                 }
+                mainExecutor.execute { onCaptured(bitmap) }
             }
 
             override fun onError(exception: ImageCaptureException) {
-                onFailed(exception)
+                mainExecutor.execute { onFailed(exception) }
             }
         },
     )
 }
 
+/**
+ * Scales down to at most 1600 px and applies EXIF/sensor rotation in a single [Matrix] pass,
+ * avoiding an extra intermediate [Bitmap] allocation when rotation is non-zero.
+ */
 private fun rotateAndScale(source: Bitmap, rotationDegrees: Int): Bitmap {
-    val scaled = ImageCompressor.scaleDown(source, 1600)
-    if (scaled !== source) source.recycle()
-    if (rotationDegrees == 0) return scaled
-    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-    val rotated = Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
-    if (rotated !== scaled) scaled.recycle()
-    return rotated
+    val maxDim = 1600
+    val largest = max(source.width, source.height)
+    val needsScale = largest > maxDim
+    val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+    if (!needsScale && normalizedRotation == 0) return source
+
+    val matrix = Matrix().apply {
+        if (needsScale) {
+            val ratio = maxDim.toFloat() / largest
+            postScale(ratio, ratio)
+        }
+        if (normalizedRotation != 0) {
+            postRotate(normalizedRotation.toFloat())
+        }
+    }
+    val transformed = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    if (transformed !== source) source.recycle()
+    return transformed
 }

@@ -30,8 +30,8 @@ object AppConfig {
     /** How long the fake LLM "thinks" – keeps the Loading screen visible. */
     const val MOCK_PROCESSING_DELAY_MS = 1_500L
 
-    /** Max time we wait for the extractor (LLM) before throwing E_TIMEOUT. */
-    const val EXTRACTOR_TIMEOUT_MS = 30_000L
+    /** Max time we wait for the extractor (LLM) before throwing E_TIMEOUT (`0L` = no time limit). */
+    const val EXTRACTOR_TIMEOUT_MS = 0L
 
     /** Local pre-compression before upload (see docs: "Przetwarzanie lokalne"). */
     const val IMAGE_MAX_DIMENSION_PX = 1280
@@ -61,6 +61,40 @@ object AppConfig {
 
     /** OAuth scope requested via AuthorizationClient so Gemini/app can write to Google Calendar. */
     const val GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+
+    /** Google Calendar REST API v3 base URL for direct event synchronization. */
+    const val GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3"
+
+    /**
+     * Optional override for the Gemini Developer API key (Google AI Studio).
+     * Preferred: set `GEMINI_API_KEY=...` in `local.properties` (kept out of git)
+     * OR paste the key directly in the in-app Settings ("Ustawienia") screen.
+     */
+    const val GEMINI_API_KEY = ""
+
+    /** Multimodal Gemini model used to recognize event posters and output `.xml`. */
+    const val GEMINI_MODEL = "gemini-3.8-flash"
+
+    /** Ordered fallback multimodal models tried automatically on HTTP 404 or 503 high-demand spikes. */
+    val GEMINI_FALLBACK_MODELS = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-4-hydrogen",
+    )
+
+    /** Gemini Developer REST API v1beta base URL. */
+    const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+    /**
+     * true  -> MockEventExtractor returns Gemini-compatible XML (`MockData.DEFAULT_LLM_RESPONSE_XML`)
+     * false -> MockEventExtractor returns legacy JSON (`MockData.DEFAULT_LLM_RESPONSE_JSON`)
+     */
+    const val USE_XML_MOCK_RESPONSE = true
+
+    /** Default state for automatic Google Calendar sync after scanning or importing `.xml`. */
+    const val AUTO_SYNC_GOOGLE_CALENDAR_DEFAULT = true
 
     /** Shows a secondary demo account option (useful on emulators with no Google account added). */
     const val ALLOW_DEMO_GOOGLE_SIGN_IN = true

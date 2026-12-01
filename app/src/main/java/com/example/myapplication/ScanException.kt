@@ -28,8 +28,15 @@ sealed class ScanException(
         ScanException("E_LLM", msg, cause)
 
     /** The model did not answer in time. */
-    class Timeout(timeoutMs: Long) :
-        ScanException("E_TIMEOUT", "The model did not respond within ${timeoutMs / 1000} s. Try again.")
+    class Timeout(timeoutMs: Long = 0L) :
+        ScanException(
+            "E_TIMEOUT",
+            if (timeoutMs > 0L) {
+                "The model did not respond within ${timeoutMs / 1000} s. Try again."
+            } else {
+                "The connection timed out while waiting for the model. Try again."
+            },
+        )
 
     /** The model answered, but not with the expected JSON. */
     class Parse(msg: String, cause: Throwable? = null) :
@@ -42,6 +49,10 @@ sealed class ScanException(
     /** No calendar app could open the event. */
     class CalendarUnavailable(msg: String, cause: Throwable? = null) :
         ScanException("E_CALENDAR", msg, cause)
+
+    /** Syncing with Google Calendar failed. */
+    class CalendarSync(msg: String, cause: Throwable? = null) :
+        ScanException("E_SYNC", msg, cause)
 
     /** Local SQLite database problem. */
     class Database(msg: String, cause: Throwable? = null) :

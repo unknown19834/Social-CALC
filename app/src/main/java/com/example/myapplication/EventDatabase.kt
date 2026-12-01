@@ -35,7 +35,7 @@ abstract class EventDatabase : RoomDatabase() {
          * database and creates a new one filled with SeedData.
          * (Version 2 = first Room version; 1 was the old hand-written SQLite.)
          */
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
 
         @Volatile
         private var instance: EventDatabase? = null
@@ -97,8 +97,14 @@ private class SeedCallback : RoomDatabase.Callback() {
     }
 
     private fun insertSeed(db: SupportSQLiteDatabase) {
-        SeedData.ENTRIES.forEach { entry ->
-            db.insert(EventEntity.TABLE, SQLiteDatabase.CONFLICT_ABORT, entry.toContentValues())
+        db.beginTransaction()
+        try {
+            SeedData.ENTRIES.forEach { entry ->
+                db.insert(EventEntity.TABLE, SQLiteDatabase.CONFLICT_ABORT, entry.toContentValues())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         DebugLog.ok("DATABASE", "Inserted ${SeedData.ENTRIES.size} manual entries from SeedData.kt")
     }

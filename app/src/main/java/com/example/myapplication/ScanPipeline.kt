@@ -31,10 +31,15 @@ class ScanPipeline(
         DebugLog.ok("NETWORK", "Connection check passed (extractor needs network: ${extractor.requiresNetwork})")
         onProgress(Progress.NETWORK)
 
-        DebugLog.info("EXTRACT", "Sending image to ${extractor.name} (timeout ${timeoutMs} ms)")
+        val timeoutInfo = if (timeoutMs > 0L) "timeout ${timeoutMs} ms" else "no time limit"
+        DebugLog.info("EXTRACT", "Sending image to ${extractor.name} ($timeoutInfo)")
         onProgress(Progress.EXTRACT_START)
         val raw = try {
-            withTimeout(timeoutMs) { extractor.extractJson(jpeg) }
+            if (timeoutMs > 0L) {
+                withTimeout(timeoutMs) { extractor.extractJson(jpeg) }
+            } else {
+                extractor.extractJson(jpeg)
+            }
         } catch (e: TimeoutCancellationException) {
             throw ScanException.Timeout(timeoutMs)
         } catch (e: ScanException) {
@@ -47,8 +52,8 @@ class ScanPipeline(
         DebugLog.ok("EXTRACT", "Response received (${raw.length} chars)")
         onProgress(Progress.EXTRACT_DONE)
 
-        val parsed = EventJsonParser.parse(raw)
-        DebugLog.ok("PARSE", "JSON parsed -> title=\"${parsed.title}\", date=${parsed.date}, time=${parsed.time}")
+        val parsed = EventPayloadParser.parseSingle(raw)
+        DebugLog.ok("PARSE", "${parsed.sourceFormat.uppercase()} parsed -> title=\"${parsed.title}\", date=${parsed.date}, time=${parsed.time}")
         onProgress(Progress.PARSE)
 
         val event = EventValidator.validate(parsed)

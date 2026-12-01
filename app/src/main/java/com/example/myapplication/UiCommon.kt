@@ -1,5 +1,6 @@
 package com.example.myapplication
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
@@ -544,6 +545,12 @@ fun StatusPill(
     }
 }
 
+private val EVENT_CARD_SHAPE = RoundedCornerShape(16.dp)
+private val STATUS_BADGE_SHAPE = RoundedCornerShape(8.dp)
+private val THUMBNAIL_SHAPE = RoundedCornerShape(12.dp)
+private val NAV_ITEM_SHAPE = RoundedCornerShape(14.dp)
+private val DEBUG_OVERLAY_SHAPE = RoundedCornerShape(10.dp)
+
 /**
  * Elevated event card matching the "Ostatnio dodane" cards in both light and dark modes:
  * left poster thumbnail + bold title + date/time + green location pin & "Dodano" / "Dodaj" status.
@@ -556,7 +563,7 @@ fun EventCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = EVENT_CARD_SHAPE,
         color = AppColors.Surface,
         shadowElevation = 2.dp,
         border = BorderStroke(1.dp, AppColors.BorderLight),
@@ -614,7 +621,13 @@ fun EventCard(
 
                     Spacer(Modifier.width(8.dp))
 
-                    if (event.saved) {
+                    if (event.isSyncedWithGoogle) {
+                        Text(
+                            text = "Google Cal ✓",
+                            style = appText(12.5.sp, FontWeight.SemiBold, AppColors.AccentGreen),
+                            maxLines = 1,
+                        )
+                    } else if (event.saved) {
                         Text(
                             text = "Dodano",
                             style = appText(13.5.sp, FontWeight.Medium, AppColors.AccentGreen),
@@ -623,7 +636,7 @@ fun EventCard(
                     } else {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(STATUS_BADGE_SHAPE)
                                 .background(AppColors.WarningBg)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
@@ -673,13 +686,10 @@ fun EventPosterThumbnail(
     val bitmap by produceState(initialValue = cachedBitmap, key1 = path) {
         if (value == null && path != null) {
             value = withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }
-                    .getOrNull()
-                    ?.also { THUMBNAIL_CACHE.put(path, it) }
+                decodeThumbnailBitmap(path)?.also { THUMBNAIL_CACHE.put(path, it) }
             }
         }
     }
-    val shape = RoundedCornerShape(12.dp)
 
     if (bitmap != null) {
         Image(
@@ -687,8 +697,8 @@ fun EventPosterThumbnail(
             contentDescription = title,
             contentScale = ContentScale.Crop,
             modifier = modifier
-                .clip(shape)
-                .border(1.dp, AppColors.BorderLight, shape),
+                .clip(THUMBNAIL_SHAPE)
+                .border(1.dp, AppColors.BorderLight, THUMBNAIL_SHAPE),
         )
     } else {
         val hash = abs(title.hashCode())
@@ -698,7 +708,7 @@ fun EventPosterThumbnail(
 
         Box(
             modifier = modifier
-                .clip(shape)
+                .clip(THUMBNAIL_SHAPE)
                 .background(gradient),
             contentAlignment = Alignment.Center,
         ) {
@@ -793,7 +803,7 @@ private fun NavTabItem(
     val contentColor = if (selected) AppColors.NavActiveContent else AppColors.TextSecondary
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(NAV_ITEM_SHAPE)
             .clickable(onClick = onClick)
             .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -828,6 +838,22 @@ private fun NavTabItem(
     }
 }
 
+private fun decodeThumbnailBitmap(path: String): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sampleSize = 1
+    val maxDim = AppConfig.THUMBNAIL_MAX_DIMENSION_PX
+    val largest = maxOf(bounds.outWidth, bounds.outHeight)
+    while (largest / (sampleSize * 2) >= maxDim) sampleSize *= 2
+    // Poster thumbnails are opaque JPEGs -> RGB_565 halves RAM and GPU texture upload bandwidth
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+}.getOrNull()
+
 /** Controls visibility of [DebugOverlay] across all screens (configured in Settings). */
 val LocalShowDebugOverlay = compositionLocalOf { AppConfig.SHOW_DEBUG_OVERLAY }
 
@@ -837,17 +863,18 @@ fun DebugOverlay(modifier: Modifier = Modifier) {
     if (!LocalShowDebugOverlay.current) return
     val lines by DebugLog.lines.collectAsState()
     if (lines.isEmpty()) return
-    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(shape)
-            .background(Color(0xE816201A), shape)
-            .border(1.dp, AppColors.PrimaryGreen.copy(alpha = 0.45f), shape)
+            .clip(DEBUG_OVERLAY_SHAPE)
+            .background(Color(0xE816201A), DEBUG_OVERLAY_SHAPE)
+            .border(1.dp, AppColors.PrimaryGreen.copy(alpha = 0.45f), DEBUG_OVERLAY_SHAPE)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        lines.takeLast(3).forEach { line ->
+        val startIndex = (lines.size - 3).coerceAtLeast(0)
+        for (i in startIndex until lines.size) {
+            val line = lines[i]
             Text(
                 text = line,
                 color = when {

@@ -29,23 +29,37 @@ data class EventEntity(
     val time: String? = null,
     val location: String = "",
     val description: String = "",
-    /** true = added to the system calendar */
+    /** true = added to the calendar / synced with Google Calendar */
     val saved: Boolean = false,
     @ColumnInfo(name = "thumbnail_path")
     val thumbnailPath: String? = null,
     @ColumnInfo(name = "created_at")
     val createdAt: Long = System.currentTimeMillis(),
+    /** Optional 24h end time (HH:mm) from Gemini XML/JSON. */
+    @ColumnInfo(name = "end_time")
+    val endTime: String? = null,
+    /** Remote Google Calendar event ID (REST v3 ID, `provider:<id>`, or `demo:<id>`). */
+    @ColumnInfo(name = "google_event_id")
+    val googleEventId: String? = null,
+    /** Epoch millis when this event was last synced with Google Calendar. */
+    @ColumnInfo(name = "synced_at")
+    val syncedAt: Long? = null,
+    /** Payload origin: "json", "xml", or "manual". */
+    @ColumnInfo(name = "source_format")
+    val sourceFormat: String = "json",
 ) {
     companion object {
         const val TABLE = "events"
 
-        fun fromExtracted(event: ExtractedEvent, thumbnailPath: String?) = EventEntity(
+        fun fromExtracted(event: ExtractedEvent, thumbnailPath: String? = null) = EventEntity(
             title = event.title,
             date = event.date,
             time = event.time,
             location = event.location,
             description = event.description,
             thumbnailPath = thumbnailPath,
+            endTime = event.endTime,
+            sourceFormat = event.sourceFormat,
         )
     }
 }
@@ -53,15 +67,28 @@ data class EventEntity(
 // Display helpers are extension properties (outside the class) so Room
 // does not treat them as columns.
 
+val EventEntity.isSyncedWithGoogle: Boolean
+    get() = !googleEventId.isNullOrBlank()
+
 val EventEntity.displayDate: String
     get() = EventFormats.isoToDisplayDate(date) ?: date
 
 val EventEntity.displayDateTime: String
     get() = displayDate + (time?.let { " • " + (EventFormats.isoToDisplayTime(it) ?: it) } ?: "")
 
-/** Date & 24h time formatted like "12.12.2026, 19:00" for event cards. */
+/** Date & 24h time formatted like "12.12.2026, 19:00" (or "19:00–22:00") for event cards. */
 val EventEntity.cardDateTime: String
-    get() = displayDate + (time?.let { ", $it" } ?: "")
+    get() = buildString {
+        append(displayDate)
+        if (time != null) {
+            append(", ")
+            append(time)
+            if (!endTime.isNullOrBlank()) {
+                append("–")
+                append(endTime)
+            }
+        }
+    }
 
 /** Used only for inserting SeedData while the database is being created (see EventDatabase). */
 internal fun EventEntity.toContentValues(): ContentValues = ContentValues().apply {
@@ -73,4 +100,8 @@ internal fun EventEntity.toContentValues(): ContentValues = ContentValues().appl
     put("saved", if (saved) 1 else 0)
     put("thumbnail_path", thumbnailPath)
     put("created_at", createdAt)
+    put("end_time", endTime)
+    put("google_event_id", googleEventId)
+    put("synced_at", syncedAt)
+    put("source_format", sourceFormat)
 }

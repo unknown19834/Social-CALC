@@ -24,7 +24,8 @@ object ImageCompressor {
         } catch (e: Exception) {
             throw ScanException.Compression("Could not resize the photo.", e)
         }
-        val out = ByteArrayOutputStream()
+        // Pre-size the buffer (~1/8 of the pixel count is a typical JPEG size) to avoid repeated array growth + copies
+        val out = ByteArrayOutputStream((scaled.width * scaled.height / 8).coerceIn(32 * 1024, 1024 * 1024))
         val success = try {
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
         } finally {
