@@ -32,18 +32,22 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -398,6 +403,9 @@ fun SettingsScreen(
                 }
             }
 
+            // History & Phone Storage Retention Card
+            HistoryAndStorageLimitCard(vm = vm)
+
             // Appearance card: Theme mode + Text scale
             val systemDark = isSystemInDarkTheme()
             SettingsCard {
@@ -529,7 +537,31 @@ fun SettingsScreen(
                     },
                 )
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = AppColors.BorderLight)
+                Spacer(Modifier.height(12.dp))
+
+                SettingToggleRow(
+                    title = "Przykładowe wydarzenia (Debug)",
+                    subtitle = "Pokaż testowe wydarzenia w aplikacji (wyłącz podczas testowania AI)",
+                    checked = settings.showExampleEvents,
+                    onCheckedChange = { enabled -> vm.setExampleEventsEnabled(enabled) },
+                )
+
+                Spacer(Modifier.height(10.dp))
+                OutlinedGreenButton(
+                    text = if (settings.showExampleEvents) {
+                        "DEBUG: WYŁĄCZ PRZYKŁADOWE WYDARZENIA"
+                    } else {
+                        "DEBUG: WŁĄCZ PRZYKŁADOWE WYDARZENIA"
+                    },
+                    icon = if (settings.showExampleEvents) Icons.Outlined.DeleteOutline else Icons.Outlined.Science,
+                    accent = if (settings.showExampleEvents) AppColors.Error else AppColors.AccentGreen,
+                    onClick = { vm.toggleExampleEvents() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(8.dp))
                 OutlinedGreenButton(
                     text = "TEST: WCZYTAJ PRZYKŁADOWY GEMINI .XML",
                     icon = Icons.Outlined.Science,
@@ -696,7 +728,13 @@ private fun ThemeChip(
 }
 
 @Composable
-private fun ScaleChip(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ScaleChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier,
+    fontSize: TextUnit = 14.5.sp,
+    onClick: () -> Unit,
+) {
     val shape = CircleShape
     Box(
         modifier = modifier
@@ -709,16 +747,313 @@ private fun ScaleChip(label: String, selected: Boolean, modifier: Modifier, onCl
                 shape = shape,
             )
             .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp)
             .fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = appText(
-                size = 14.5.sp,
-                weight = FontWeight.Bold,
+                size = fontSize,
+                weight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 color = if (selected) Color.White else AppColors.TextPrimary,
             ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+private data class PendingRetentionConfirmation(
+    val title: String,
+    val message: String,
+    val onConfirm: () -> Unit,
+)
+
+@Composable
+private fun HistoryAndStorageLimitCard(vm: AppViewModel) {
+    val settings = vm.settings
+    val usage = vm.storageUsage
+    val realEventCount = remember(vm.history, usage.realEventsCount) {
+        val fromHistory = vm.history.count { !it.isExampleEvent }
+        maxOf(fromHistory, usage.realEventsCount)
+    }
+
+    var pendingConfirmation by remember { mutableStateOf<PendingRetentionConfirmation?>(null) }
+
+    pendingConfirmation?.let { dialog ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirmation = null },
+            containerColor = AppColors.Surface,
+            titleContentColor = AppColors.TextPrimary,
+            textContentColor = AppColors.TextSecondary,
+            title = {
+                Text(
+                    text = dialog.title,
+                    style = appText(18.sp, FontWeight.Bold, AppColors.TextPrimary),
+                )
+            },
+            text = {
+                Text(
+                    text = dialog.message,
+                    style = appText(14.sp, color = AppColors.TextSecondary, lineHeight = 20.sp),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val action = dialog.onConfirm
+                        pendingConfirmation = null
+                        action()
+                    },
+                ) {
+                    Text(
+                        text = "ZASTOSUJ",
+                        style = appText(13.5.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.4.sp),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirmation = null }) {
+                    Text(
+                        text = "ANULUJ",
+                        style = appText(13.5.sp, FontWeight.SemiBold, AppColors.TextSecondary),
+                    )
+                }
+            },
+        )
+    }
+
+    fun requestEventCountLimit(limit: Int) {
+        if (limit > 0 && realEventCount > limit) {
+            val overflow = realEventCount - limit
+            pendingConfirmation = PendingRetentionConfirmation(
+                title = "Zastosować limit $limit wydarzeń?",
+                message = "W historii aplikacji znajduje się obecnie $realEventCount wydarzeń. " +
+                    "Zastosowanie nowego limitu spowoduje usunięcie $overflow najstarszych wydarzeń " +
+                    "z aplikacji (wpisy w Kalendarzu Google pozostaną bez zmian).",
+                onConfirm = { vm.applyHistoryEventLimit(limit) },
+            )
+        } else {
+            vm.applyHistoryEventLimit(limit)
+        }
+    }
+
+    fun requestStorageMbLimit(limitMb: Int) {
+        val limitBytes = limitMb.toLong() * HistoryRetentionManager.BYTES_PER_MB
+        if (usage.totalBytes > limitBytes && realEventCount > 0) {
+            pendingConfirmation = PendingRetentionConfirmation(
+                title = "Zastosować limit $limitMb MB?",
+                message = "Aplikacja zajmuje obecnie ${usage.formattedTotal}. " +
+                    "Aby zmieścić się w limicie $limitMb MB, wyczyszczona zostanie pamięć podręczna, " +
+                    "a w razie potrzeby najstarsze wydarzenia zostaną usunięte z historii aplikacji " +
+                    "(wpisy w Kalendarzu Google pozostaną bez zmian).",
+                onConfirm = { vm.applyStorageMbLimit(limitMb) },
+            )
+        } else {
+            vm.applyStorageMbLimit(limitMb)
+        }
+    }
+
+    val activePillLabel = when (settings.historyLimitMode) {
+        HistoryLimitMode.EVENT_COUNT -> {
+            if (settings.maxHistoryEvents == AppSettings.UNLIMITED_HISTORY) {
+                "Bez limitu"
+            } else {
+                "Maks. ${settings.maxHistoryEvents} wyd."
+            }
+        }
+        HistoryLimitMode.STORAGE_MB -> "Maks. ${settings.maxStorageMb} MB"
+    }
+
+    val progressFraction = usage.copy(realEventsCount = realEventCount).usageFraction(
+        mode = settings.historyLimitMode,
+        maxEvents = settings.maxHistoryEvents,
+        maxStorageMb = settings.maxStorageMb,
+    )
+
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "PAMIĘĆ I HISTORIA WYDARZEŃ",
+                style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.8.sp),
+            )
+            StatusPill(
+                label = activePillLabel,
+                color = AppColors.AccentGreen,
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Limit historii lub pamięci telefonu",
+            style = appText(16.5.sp, FontWeight.Bold, AppColors.TextPrimary),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Po przekroczeniu wybranego limitu najstarsze wydarzenia są automatycznie usuwane z historii aplikacji (wpisy w Kalendarzu Google pozostają bez zmian).",
+            style = appText(13.sp, color = AppColors.TextSecondary, lineHeight = 18.sp),
+        )
+
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AppColors.FieldBg)
+                .border(1.dp, AppColors.BorderLight, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val countSummary = if (
+                    settings.historyLimitMode == HistoryLimitMode.EVENT_COUNT &&
+                    settings.maxHistoryEvents > 0
+                ) {
+                    "$realEventCount / ${settings.maxHistoryEvents}"
+                } else {
+                    "$realEventCount"
+                }
+                Text(
+                    text = "Wydarzenia w historii: $countSummary",
+                    style = appText(13.sp, FontWeight.SemiBold, AppColors.TextPrimary),
+                )
+                val storageSummary = if (settings.historyLimitMode == HistoryLimitMode.STORAGE_MB) {
+                    "${usage.formattedTotal} / ${settings.maxStorageMb} MB"
+                } else {
+                    usage.formattedTotal
+                }
+                Text(
+                    text = storageSummary,
+                    style = appText(12.5.sp, FontWeight.Bold, AppColors.AccentGreen),
+                )
+            }
+
+            if (progressFraction != null) {
+                val barColor = if (progressFraction >= 0.85f) AppColors.Warning else AppColors.PrimaryGreen
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(AppColors.ScanBoxBg),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction.coerceIn(0.03f, 1f))
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(barColor),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "TRYB OGRANICZANIA",
+            style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.6.sp),
+        )
+        Spacer(Modifier.height(8.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeChip(
+                label = HistoryLimitMode.EVENT_COUNT.label,
+                icon = Icons.Outlined.History,
+                selected = settings.historyLimitMode == HistoryLimitMode.EVENT_COUNT,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (settings.historyLimitMode != HistoryLimitMode.EVENT_COUNT) {
+                    if (settings.maxHistoryEvents > 0 && realEventCount > settings.maxHistoryEvents) {
+                        requestEventCountLimit(settings.maxHistoryEvents)
+                    } else {
+                        vm.switchHistoryLimitMode(HistoryLimitMode.EVENT_COUNT)
+                    }
+                }
+            }
+            ThemeChip(
+                label = HistoryLimitMode.STORAGE_MB.label,
+                icon = Icons.Outlined.Storage,
+                selected = settings.historyLimitMode == HistoryLimitMode.STORAGE_MB,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (settings.historyLimitMode != HistoryLimitMode.STORAGE_MB) {
+                    requestStorageMbLimit(settings.maxStorageMb)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = AppColors.BorderLight)
+        Spacer(Modifier.height(12.dp))
+
+        if (settings.historyLimitMode == HistoryLimitMode.EVENT_COUNT) {
+            Text(
+                text = "MAKSYMALNA LICZBA WYDARZEŃ W HISTORII",
+                style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.6.sp),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppSettings.EVENT_COUNT_LIMIT_OPTIONS.chunked(2).forEach { rowOptions ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowOptions.forEach { limit ->
+                            val label = if (limit == AppSettings.UNLIMITED_HISTORY) {
+                                "Bez limitu"
+                            } else {
+                                "$limit wydarzeń"
+                            }
+                            ScaleChip(
+                                label = label,
+                                selected = settings.maxHistoryEvents == limit,
+                                fontSize = 13.5.sp,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                requestEventCountLimit(limit)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = "MAKSYMALNE UŻYCIE PAMIĘCI TELEFONU",
+                style = appText(11.sp, FontWeight.Bold, AppColors.AccentGreen, letterSpacing = 0.6.sp),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppSettings.STORAGE_MB_LIMIT_OPTIONS.chunked(3).forEach { rowOptions ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowOptions.forEach { limitMb ->
+                            ScaleChip(
+                                label = "$limitMb MB",
+                                selected = settings.maxStorageMb == limitMb,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                requestStorageMbLimit(limitMb)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        vm.retentionStatusMessage?.let { msg ->
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = msg,
+                style = appText(12.5.sp, FontWeight.Medium, AppColors.AccentGreen),
+            )
+        }
     }
 }

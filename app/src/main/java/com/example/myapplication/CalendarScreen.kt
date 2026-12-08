@@ -88,7 +88,8 @@ fun CalendarScreen(
 
     // Only the set of dates is needed for the green dots -> no per-date list allocations (groupBy)
     val eventDates = remember(vm.history) { vm.history.mapTo(HashSet()) { it.date } }
-    val syncedCount = remember(vm.history) { vm.history.count { it.isSyncedWithGoogle } }
+    val realEventsCount = remember(vm.history) { vm.history.count { !it.isExampleEvent } }
+    val syncedCount = remember(vm.history) { vm.history.count { !it.isExampleEvent && it.isSyncedWithGoogle } }
     val monthPrefix = remember(displayedYear, displayedMonth) {
         String.format(Locale.US, "%04d-%02d-", displayedYear, displayedMonth + 1)
     }
@@ -124,7 +125,7 @@ fun CalendarScreen(
         ) {
             item(key = "sync_card", contentType = "sync_card") {
                 GoogleCalendarSyncCard(
-                    totalCount = vm.history.size,
+                    totalCount = realEventsCount,
                     syncedCount = syncedCount,
                     lastSyncMillis = vm.settings.lastCalendarSyncMillis,
                     isSyncing = vm.isSyncingCalendar,
@@ -229,6 +230,7 @@ fun CalendarScreen(
                         onClick = {
                             if (event.saved) onViewInCalendar(event) else vm.addToCalendarFromHistory(event)
                         },
+                        onDelete = { vm.deleteEvent(event) },
                     )
                 }
             }

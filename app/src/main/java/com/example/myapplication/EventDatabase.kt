@@ -40,25 +40,37 @@ abstract class EventDatabase : RoomDatabase() {
         @Volatile
         private var instance: EventDatabase? = null
 
-        /** One shared database for the whole app. */
+        /** One shared database for the whole app (clean by default; example events use debug button). */
         fun get(context: Context): EventDatabase =
             instance ?: synchronized(this) {
-                instance ?: build(context.applicationContext, DB_NAME).also { instance = it }
+                instance ?: build(
+                    context = context.applicationContext,
+                    name = DB_NAME,
+                    seedOnCreate = AppConfig.SHOW_EXAMPLE_EVENTS_DEFAULT,
+                ).also { instance = it }
             }
 
-        /** @param name file name, or null for an in-memory database (tests). */
-        fun build(context: Context, name: String?): EventDatabase {
+        /**
+         * @param name file name, or null for an in-memory database (tests).
+         * @param seedOnCreate when true (default for unit/instrumented tests), populates [SeedData].
+         */
+        fun build(
+            context: Context,
+            name: String?,
+            seedOnCreate: Boolean = true,
+        ): EventDatabase {
             val builder = if (name == null) {
                 Room.inMemoryDatabaseBuilder(context, EventDatabase::class.java)
             } else {
                 Room.databaseBuilder(context, EventDatabase::class.java, name)
             }
             // fallbackToDestructiveMigration: when DB_VERSION changes (up OR down) and there is
-            // no migration, delete the old database and create a new one (then SeedCallback
-            // fills it). Do NOT also call fallbackToDestructiveMigrationOnDowngrade() – it
-            // turns "migration required" back on and causes "A migration from X to Y was required".
+            // no migration, delete the old database and create a new one. Do NOT also call
+            // fallbackToDestructiveMigrationOnDowngrade() – it turns "migration required" back on.
+            if (seedOnCreate) {
+                builder.addCallback(SeedCallback())
+            }
             return builder
-                .addCallback(SeedCallback())
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

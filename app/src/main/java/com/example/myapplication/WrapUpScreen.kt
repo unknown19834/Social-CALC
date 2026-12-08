@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -164,6 +165,15 @@ fun WrapUpScreen(vm: AppViewModel) {
                 icon = Icons.Outlined.EventAvailable,
                 enabled = !vm.isSaving,
                 onClick = { vm.addToCalendar() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedGreenButton(
+                text = "USUŃ / ODRZUĆ WYDARZENIE",
+                icon = Icons.Outlined.DeleteOutline,
+                accent = AppColors.Error,
+                enabled = !vm.isSaving,
+                onClick = { vm.discardScannedEvent() },
                 modifier = Modifier.fillMaxWidth(),
             )
 

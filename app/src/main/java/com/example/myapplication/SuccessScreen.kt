@@ -101,6 +101,10 @@ fun SuccessScreen(vm: AppViewModel, onOpenCalendar: () -> Unit) {
                 EventCard(
                     event = event,
                     onClick = onOpenCalendar,
+                    onDelete = {
+                        vm.deleteEvent(event)
+                        vm.scanNext()
+                    },
                 )
             }
 

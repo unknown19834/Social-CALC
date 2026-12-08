@@ -66,8 +66,17 @@ fun HistoryScreen(
             title = "Wydarzenia",
             showLogo = false,
             trailing = {
+                val pillLabel = if (
+                    vm.settings.historyLimitMode == HistoryLimitMode.EVENT_COUNT &&
+                    vm.settings.maxHistoryEvents > 0 &&
+                    !vm.settings.showExampleEvents
+                ) {
+                    "${vm.history.size}/${vm.settings.maxHistoryEvents}"
+                } else {
+                    "${vm.history.size}"
+                }
                 StatusPill(
-                    label = "${vm.history.size}",
+                    label = pillLabel,
                     color = AppColors.AccentGreen,
                     backgroundColor = AppColors.SoftGreen,
                 )
@@ -107,6 +116,35 @@ fun HistoryScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+
+        if (vm.settings.showExampleEvents) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AppColors.WarningBg)
+                    .border(1.dp, AppColors.Warning.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "DEBUG: Przykładowe wydarzenia są włączone",
+                    style = appText(12.sp, FontWeight.Medium, AppColors.Warning),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "WYŁĄCZ",
+                    style = appText(12.sp, FontWeight.Bold, AppColors.Warning, letterSpacing = 0.4.sp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { vm.setExampleEventsEnabled(false) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
 
         if (filteredEvents.isEmpty()) {
             Box(
@@ -156,6 +194,7 @@ fun HistoryScreen(
                         onClick = {
                             if (event.saved) onViewInCalendar(event) else vm.addToCalendarFromHistory(event)
                         },
+                        onDelete = { vm.deleteEvent(event) },
                     )
                 }
             }

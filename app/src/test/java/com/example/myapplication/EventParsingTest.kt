@@ -15,7 +15,7 @@ class EventParsingTest {
     fun parser_readsDefaultMockJson() {
         val event = EventJsonParser.parse(MockData.DEFAULT_LLM_RESPONSE_JSON)
         assertEquals("Bus Drivers Link Up", event.title)
-        assertEquals("2025-07-06", event.date)
+        assertEquals("2027-01-06", event.date)
         assertEquals("19:00", event.time)
     }
 
@@ -105,7 +105,7 @@ class EventParsingTest {
     fun wrapUpForm_roundTrip() {
         val original = EventJsonParser.parse(MockData.DEFAULT_LLM_RESPONSE_JSON)
         val form = WrapUpForm.from(original)
-        assertEquals("06.07.2025", form.date)
+        assertEquals("06.01.2027", form.date)
         assertEquals("7:00 PM", form.time)
         assertEquals(original, form.toExtractedEvent())
     }

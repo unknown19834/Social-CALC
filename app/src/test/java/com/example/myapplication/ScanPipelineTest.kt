@@ -33,7 +33,7 @@ class ScanPipelineTest {
     fun happyPath_returnsDefaultMockEvent() = runBlocking<Unit> {
         val event = pipeline().process(fakeJpeg)
         assertEquals("Bus Drivers Link Up", event.title)
-        assertEquals("2025-07-06", event.date)
+        assertEquals("2027-01-06", event.date)
         assertEquals("19:00", event.time)
         assertEquals("British Place or whatnot", event.location)
         assertEquals("Really interesting", event.description)

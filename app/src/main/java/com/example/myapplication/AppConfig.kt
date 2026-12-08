@@ -44,8 +44,15 @@ object AppConfig {
     const val DEFAULT_EVENT_DURATION_MS = 2 * 60 * 60 * 1000L
 
     /**
-     * true  -> on every app start the database is wiped and refilled from [SeedData].
-     * false -> seed data is inserted only once (when the database is first created).
+     * Default state for built-in example events ([SeedData]).
+     * `false` -> app starts with a clean event list for real Gemini AI testing; example events
+     *            can be toggled ON/OFF anytime via the debug button in Settings.
+     */
+    const val SHOW_EXAMPLE_EVENTS_DEFAULT = false
+
+    /**
+     * Legacy helper flag: when `true`, wipes the database on every start and refills [SeedData].
+     * Keep `false` during normal use so real scanned events are preserved.
      */
     const val RESEED_DATABASE_ON_START = false
 
@@ -95,6 +102,12 @@ object AppConfig {
 
     /** Default state for automatic Google Calendar sync after scanning or importing `.xml`. */
     const val AUTO_SYNC_GOOGLE_CALENDAR_DEFAULT = true
+
+    /** Default event history count limit (`0` = unlimited; options: 30, 60, 90, or unlimited). */
+    const val DEFAULT_MAX_HISTORY_EVENTS = 0
+
+    /** Default phone storage limit in MB when storage-based retention is selected. */
+    const val DEFAULT_MAX_STORAGE_MB = 100
 
     /** Shows a secondary demo account option (useful on emulators with no Google account added). */
     const val ALLOW_DEMO_GOOGLE_SIGN_IN = true

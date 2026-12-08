@@ -28,24 +28,29 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.LocalActivity
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -560,7 +565,58 @@ fun EventCard(
     event: EventEntity,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDelete: (() -> Unit)? = null,
 ) {
+    val canDelete = !event.isExampleEvent && onDelete != null
+    var confirmDelete by remember(event.id) { mutableStateOf(false) }
+
+    if (confirmDelete && canDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = AppColors.Surface,
+            titleContentColor = AppColors.TextPrimary,
+            textContentColor = AppColors.TextSecondary,
+            title = {
+                Text(
+                    text = "Usunąć wydarzenie?",
+                    style = appText(18.sp, FontWeight.Bold, AppColors.TextPrimary),
+                )
+            },
+            text = {
+                val extraInfo = if (event.isSyncedWithGoogle) {
+                    " Zostanie również usunięte z Kalendarza Google (jeśli jest dostępne połączenie / uprawnienia)."
+                } else {
+                    ""
+                }
+                Text(
+                    text = "Czy na pewno chcesz usunąć „${event.title}” z listy rozpoznanych wydarzeń?$extraInfo",
+                    style = appText(14.sp, color = AppColors.TextSecondary, lineHeight = 20.sp),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete.invoke()
+                    },
+                ) {
+                    Text(
+                        text = "USUŃ",
+                        style = appText(13.5.sp, FontWeight.Bold, AppColors.Error, letterSpacing = 0.4.sp),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(
+                        text = "ANULUJ",
+                        style = appText(13.5.sp, FontWeight.SemiBold, AppColors.TextSecondary),
+                    )
+                }
+            },
+        )
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = EVENT_CARD_SHAPE,
@@ -582,12 +638,39 @@ fun EventCard(
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = event.title,
-                    style = appText(16.sp, FontWeight.Bold, AppColors.TextPrimary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = event.title,
+                        style = appText(16.sp, FontWeight.Bold, AppColors.TextPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canDelete) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(AppColors.ErrorBg)
+                                .clickable(
+                                    onClickLabel = "Usuń wydarzenie",
+                                    onClick = { confirmDelete = true },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Usuń wydarzenie",
+                                tint = AppColors.Error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = event.cardDateTime,
@@ -621,7 +704,21 @@ fun EventCard(
 
                     Spacer(Modifier.width(8.dp))
 
-                    if (event.isSyncedWithGoogle) {
+                    if (event.isExampleEvent) {
+                        Box(
+                            modifier = Modifier
+                                .clip(STATUS_BADGE_SHAPE)
+                                .background(AppColors.ScanBoxBg)
+                                .border(1.dp, AppColors.BorderField, STATUS_BADGE_SHAPE)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "PRZYKŁAD",
+                                style = appText(10.5.sp, FontWeight.Bold, AppColors.TextSecondary, letterSpacing = 0.3.sp),
+                                maxLines = 1,
+                            )
+                        }
+                    } else if (event.isSyncedWithGoogle) {
                         Text(
                             text = "Google Cal ✓",
                             style = appText(12.5.sp, FontWeight.SemiBold, AppColors.AccentGreen),
@@ -654,6 +751,12 @@ fun EventCard(
 }
 
 private val THUMBNAIL_CACHE = LruCache<String, ImageBitmap>(48)
+
+internal fun evictCachedThumbnail(path: String?) {
+    if (!path.isNullOrBlank()) {
+        THUMBNAIL_CACHE.remove(path)
+    }
+}
 
 private val POSTER_PALETTES = listOf(
     listOf(Color(0xFF1F3B2C), Color(0xFF0D6E33)),

@@ -7,6 +7,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,7 +22,8 @@ enum class ThemeMode(val label: String) {
 
 /**
  * User settings: Gemini API key & offline mock switch, theme mode, Google Calendar auto-sync,
- * text size (50 / 100 / 150 %), vibration, and debug HUD visibility. Stored in SharedPreferences.
+ * history retention / phone storage limits, text size (50 / 100 / 150 %), vibration,
+ * and debug HUD visibility. Stored in SharedPreferences.
  */
 class AppSettings(context: Context) {
 
@@ -46,6 +48,22 @@ class AppSettings(context: Context) {
     var lastCalendarSyncMillis by mutableLongStateOf(prefs.getLong(KEY_LAST_CALENDAR_SYNC, 0L))
         private set
 
+    /** Active history retention policy: limit by event count or by phone storage (MB). */
+    var historyLimitMode by mutableStateOf(loadHistoryLimitMode())
+        private set
+
+    /** Maximum number of real events stored in app history (`0` = [UNLIMITED_HISTORY]). */
+    var maxHistoryEvents by mutableIntStateOf(
+        prefs.getInt(KEY_MAX_HISTORY_EVENTS, AppConfig.DEFAULT_MAX_HISTORY_EVENTS).coerceAtLeast(0),
+    )
+        private set
+
+    /** Maximum phone storage in MB allowed when [historyLimitMode] is [HistoryLimitMode.STORAGE_MB]. */
+    var maxStorageMb by mutableIntStateOf(
+        prefs.getInt(KEY_MAX_STORAGE_MB, AppConfig.DEFAULT_MAX_STORAGE_MB).coerceAtLeast(1),
+    )
+        private set
+
     /** Optional Gemini API key entered directly in the Settings UI (overrides local.properties when non-blank). */
     var geminiApiKey by mutableStateOf(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
         private set
@@ -66,9 +84,24 @@ class AppSettings(context: Context) {
     )
         private set
 
+    /** Developer toggle: shows/inserts built-in example events ([SeedData]) when enabled (`false` by default). */
+    var showExampleEvents by mutableStateOf(
+        prefs.getBoolean(KEY_SHOW_EXAMPLE_EVENTS, AppConfig.SHOW_EXAMPLE_EVENTS_DEFAULT),
+    )
+        private set
+
+    /** Internal one-time migration flag so pre-existing SeedData rows from older builds are cleaned up. */
+    val legacySeedCleaned: Boolean
+        get() = prefs.getBoolean(KEY_LEGACY_SEED_CLEANED, false)
+
     private fun loadThemeMode(): ThemeMode {
         val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+    }
+
+    private fun loadHistoryLimitMode(): HistoryLimitMode {
+        val raw = prefs.getString(KEY_HISTORY_LIMIT_MODE, HistoryLimitMode.EVENT_COUNT.name)
+        return HistoryLimitMode.entries.firstOrNull { it.name == raw } ?: HistoryLimitMode.EVENT_COUNT
     }
 
     private fun loadGeminiModel(): String {
@@ -108,6 +141,29 @@ class AppSettings(context: Context) {
         prefs.edit { putLong(KEY_LAST_CALENDAR_SYNC, timestampMillis) }
     }
 
+    fun updateHistoryLimitMode(mode: HistoryLimitMode) {
+        historyLimitMode = mode
+        prefs.edit { putString(KEY_HISTORY_LIMIT_MODE, mode.name) }
+        DebugLog.info("SETTINGS", "History limit mode set to ${mode.name}")
+    }
+
+    fun updateMaxHistoryEvents(limit: Int) {
+        val normalized = limit.coerceAtLeast(UNLIMITED_HISTORY)
+        maxHistoryEvents = normalized
+        prefs.edit { putInt(KEY_MAX_HISTORY_EVENTS, normalized) }
+        DebugLog.info(
+            "SETTINGS",
+            "Max history events set to ${if (normalized == UNLIMITED_HISTORY) "UNLIMITED" else normalized}",
+        )
+    }
+
+    fun updateMaxStorageMb(limitMb: Int) {
+        val normalized = limitMb.coerceAtLeast(1)
+        maxStorageMb = normalized
+        prefs.edit { putInt(KEY_MAX_STORAGE_MB, normalized) }
+        DebugLog.info("SETTINGS", "Max app storage set to $normalized MB")
+    }
+
     fun updateGeminiApiKey(apiKey: String) {
         val trimmed = apiKey.trim()
         geminiApiKey = trimmed
@@ -141,6 +197,16 @@ class AppSettings(context: Context) {
         DebugLog.info("SETTINGS", "Debug error button ${if (enabled) "SHOWN" else "HIDDEN"}")
     }
 
+    fun updateShowExampleEvents(enabled: Boolean) {
+        showExampleEvents = enabled
+        prefs.edit { putBoolean(KEY_SHOW_EXAMPLE_EVENTS, enabled) }
+        DebugLog.info("SETTINGS", "Example events (debug) ${if (enabled) "ENABLED" else "DISABLED"}")
+    }
+
+    fun markLegacySeedCleaned() {
+        prefs.edit { putBoolean(KEY_LEGACY_SEED_CLEANED, true) }
+    }
+
     companion object {
         private const val PREFS_NAME = "app_settings"
         private const val KEY_THEME_MODE = "theme_mode"
@@ -148,11 +214,21 @@ class AppSettings(context: Context) {
         private const val KEY_VIBRATION = "vibration"
         private const val KEY_AUTO_SYNC_CALENDAR = "auto_sync_calendar"
         private const val KEY_LAST_CALENDAR_SYNC = "last_calendar_sync"
+        private const val KEY_HISTORY_LIMIT_MODE = "history_limit_mode"
+        private const val KEY_MAX_HISTORY_EVENTS = "max_history_events"
+        private const val KEY_MAX_STORAGE_MB = "max_storage_mb"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_USE_MOCK_EXTRACTOR = "use_mock_extractor"
         private const val KEY_SHOW_DEBUG_OVERLAY = "show_debug_overlay"
         private const val KEY_SHOW_DEBUG_ERROR_BUTTON = "show_debug_error_button"
+        private const val KEY_SHOW_EXAMPLE_EVENTS = "show_example_events"
+        private const val KEY_LEGACY_SEED_CLEANED = "legacy_seed_cleaned"
+
+        const val UNLIMITED_HISTORY = 0
+
+        val EVENT_COUNT_LIMIT_OPTIONS = listOf(30, 60, 90, UNLIMITED_HISTORY)
+        val STORAGE_MB_LIMIT_OPTIONS = listOf(10, 50, 100, 250, 500, 1000)
 
         val TEXT_SCALES = listOf(0.5f, 1.0f, 1.5f)
 

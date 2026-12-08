@@ -24,18 +24,18 @@ object MockData {
     const val DEFAULT_LLM_RESPONSE_JSON = """
 {
   "title": "Bus Drivers Link Up",
-  "date": "2025-07-06",
+  "date": "2027-01-06",
   "time": "19:00",
   "location": "British Place or whatnot",
   "description": "Really interesting"
 }
 """
 
-    /** Single-event XML response matching what Gemini returns for a scanned poster. */
+    /** Single-event XML response matching what Gemini returns for a scanned poster (dated Jan 2027 for easy cleanup). */
     const val DEFAULT_LLM_RESPONSE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <event>
   <title>Bus Drivers Link Up</title>
-  <date>2025-07-06</date>
+  <date>2027-01-06</date>
   <time>19:00</time>
   <endTime>22:00</endTime>
   <location>British Place or whatnot</location>
@@ -43,12 +43,12 @@ object MockData {
 </event>
 """
 
-    /** Sample multi-event `.xml` file payload compatible with Gemini batch/file output. */
+    /** Sample multi-event `.xml` file payload compatible with Gemini batch/file output (dated Jan 2027). */
     const val SAMPLE_GEMINI_EVENTS_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <events source="Gemini">
   <event>
     <title>Noc Muzeów i Galerii</title>
-    <date>2026-12-19</date>
+    <date>2027-01-19</date>
     <time>18:00</time>
     <endTime>23:30</endTime>
     <location>Muzeum Narodowe</location>
@@ -56,7 +56,7 @@ object MockData {
   </event>
   <event>
     <title>Zimowy Targ Rzemiosła</title>
-    <date>2026-12-20</date>
+    <date>2027-01-20</date>
     <time/>
     <location>Rynek Główny</location>
     <description>Całodniowe targi lokalnego wzornictwa i rękodzieła.</description>

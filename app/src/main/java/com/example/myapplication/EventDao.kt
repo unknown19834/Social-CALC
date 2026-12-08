@@ -28,9 +28,24 @@ abstract class EventDao {
     @Query("SELECT * FROM events ORDER BY created_at DESC, id DESC")
     abstract suspend fun getAll(): List<EventEntity>
 
-    /** Events not yet synced to Google Calendar (chronological oldest-first order). */
+    /** All real user/AI events (excludes debug example events). */
     @Query(
-        "SELECT * FROM events WHERE saved = 0 OR google_event_id IS NULL OR google_event_id = '' " +
+        "SELECT * FROM events WHERE source_format != '${EventEntity.SOURCE_EXAMPLE}' " +
+            "ORDER BY created_at DESC, id DESC",
+    )
+    abstract suspend fun getAllRealEvents(): List<EventEntity>
+
+    /** All real user/AI events ordered oldest-first (used for FIFO history & storage eviction). */
+    @Query(
+        "SELECT * FROM events WHERE source_format != '${EventEntity.SOURCE_EXAMPLE}' " +
+            "ORDER BY created_at ASC, id ASC",
+    )
+    abstract suspend fun getAllRealEventsOldestFirst(): List<EventEntity>
+
+    /** Real events not yet synced to Google Calendar (chronological oldest-first order). */
+    @Query(
+        "SELECT * FROM events WHERE source_format != '${EventEntity.SOURCE_EXAMPLE}' " +
+            "AND (saved = 0 OR google_event_id IS NULL OR google_event_id = '') " +
             "ORDER BY created_at ASC, id ASC",
     )
     abstract suspend fun getUnsynced(): List<EventEntity>
@@ -51,6 +66,25 @@ abstract class EventDao {
 
     @Query("SELECT COUNT(*) FROM events")
     abstract suspend fun count(): Long
+
+    @Query("SELECT COUNT(*) FROM events WHERE source_format != '${EventEntity.SOURCE_EXAMPLE}'")
+    abstract suspend fun countRealEvents(): Long
+
+    @Query("DELETE FROM events WHERE id = :id")
+    abstract suspend fun deleteById(id: Long): Int
+
+    @Query("DELETE FROM events WHERE id IN (:ids)")
+    protected abstract suspend fun deleteByIdsChunk(ids: List<Long>): Int
+
+    @Transaction
+    open suspend fun deleteEventsByIds(ids: List<Long>): Int {
+        if (ids.isEmpty()) return 0
+        return ids.chunked(500).sumOf { chunk -> deleteByIdsChunk(chunk) }
+    }
+
+    /** Removes all debug/example events while keeping every real AI-scanned event untouched. */
+    @Query("DELETE FROM events WHERE source_format = :sourceFormat")
+    abstract suspend fun deleteBySourceFormat(sourceFormat: String = EventEntity.SOURCE_EXAMPLE): Int
 
     /** @return number of updated rows (0 = no event with this id) */
     @Query("UPDATE events SET saved = :saved WHERE id = :id")

@@ -89,14 +89,17 @@ fun ScanHomeScreen(
         hasPermission = hasPermission,
         flashEnabled = vm.flashEnabled,
         showDebugErrorButton = vm.settings.showDebugErrorButton,
+        showExampleEvents = vm.settings.showExampleEvents,
         onToggleFlash = vm::toggleFlash,
         onDebugError = vm::triggerDebugError,
+        onToggleExampleEvents = vm::toggleExampleEvents,
         onRequestPermission = onRequestPermission,
         onShutter = onShutter,
         onPickFromGallery = onPickFromGallery,
         onEventClick = { event ->
             if (event.saved) onViewInCalendar(event) else vm.addToCalendarFromHistory(event)
         },
+        onEventDelete = vm::deleteEvent,
         modifier = modifier,
     )
 }
@@ -116,6 +119,9 @@ internal fun ScanHomeContent(
     onPickFromGallery: () -> Unit,
     onEventClick: (EventEntity) -> Unit,
     modifier: Modifier = Modifier,
+    onEventDelete: (EventEntity) -> Unit = {},
+    showExampleEvents: Boolean = false,
+    onToggleExampleEvents: () -> Unit = {},
     initialSheetValue: SheetValue = SheetValue.PartiallyExpanded,
 ) {
     val sheetState = rememberStandardBottomSheetState(
@@ -159,6 +165,7 @@ internal fun ScanHomeContent(
                     }
                 },
                 onEventClick = onEventClick,
+                onEventDelete = onEventDelete,
             )
         },
     ) { innerPadding ->
@@ -184,8 +191,10 @@ internal fun ScanHomeContent(
                     hasPermission = hasPermission,
                     flashEnabled = flashEnabled,
                     showDebugErrorButton = showDebugErrorButton,
+                    showExampleEvents = showExampleEvents,
                     onToggleFlash = onToggleFlash,
                     onDebugError = onDebugError,
+                    onToggleExampleEvents = onToggleExampleEvents,
                     onRequestPermission = onRequestPermission,
                     onShutter = onShutter,
                     onPickFromGallery = onPickFromGallery,
@@ -211,8 +220,10 @@ private fun LiveCameraBox(
     hasPermission: Boolean,
     flashEnabled: Boolean,
     showDebugErrorButton: Boolean,
+    showExampleEvents: Boolean,
     onToggleFlash: () -> Unit,
     onDebugError: () -> Unit,
+    onToggleExampleEvents: () -> Unit,
     onRequestPermission: () -> Unit,
     onShutter: () -> Unit,
     onPickFromGallery: () -> Unit,
@@ -385,17 +396,42 @@ private fun LiveCameraBox(
 
             if (showDebugErrorButton) {
                 Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(AppColors.Warning.copy(alpha = 0.9f), CircleShape)
-                        .clickable(onClick = onDebugError)
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = "DEBUG: BŁĄD",
-                        style = appText(10.5.sp, FontWeight.Bold, Color.White, letterSpacing = 0.5.sp),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AppColors.Warning.copy(alpha = 0.9f), CircleShape)
+                            .clickable(onClick = onDebugError)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "DEBUG: BŁĄD",
+                            style = appText(10.5.sp, FontWeight.Bold, Color.White, letterSpacing = 0.5.sp),
+                        )
+                    }
+
+                    val examplesBg = if (showExampleEvents) {
+                        AppColors.PrimaryGreen.copy(alpha = 0.92f)
+                    } else {
+                        Color(0xB3121B15)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(examplesBg, CircleShape)
+                            .border(
+                                width = 1.dp,
+                                color = if (showExampleEvents) AppColors.CameraEmerald else Color.White.copy(alpha = 0.35f),
+                                shape = CircleShape,
+                            )
+                            .clickable(onClick = onToggleExampleEvents)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = if (showExampleEvents) "DEBUG: PRZYKŁADY [WŁ.]" else "DEBUG: PRZYKŁADY [WYŁ.]",
+                            style = appText(10.5.sp, FontWeight.Bold, Color.White, letterSpacing = 0.5.sp),
+                        )
+                    }
                 }
             }
         }
@@ -498,6 +534,7 @@ private fun RecentlyAddedDrawerContent(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onEventClick: (EventEntity) -> Unit,
+    onEventDelete: (EventEntity) -> Unit,
 ) {
     val drawerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     Column(
@@ -618,6 +655,7 @@ private fun RecentlyAddedDrawerContent(
                     EventCard(
                         event = event,
                         onClick = { onEventClick(event) },
+                        onDelete = { onEventDelete(event) },
                     )
                 }
             }

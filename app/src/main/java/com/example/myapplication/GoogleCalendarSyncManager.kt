@@ -207,7 +207,7 @@ object GoogleCalendarSyncManager {
             )
         }
 
-        val totalCount = dao.count().toInt()
+        val totalCount = dao.countRealEvents().toInt()
         if (totalCount == 0) {
             return@withContext CalendarSyncSummary(
                 syncedNewCount = 0,
@@ -218,9 +218,9 @@ object GoogleCalendarSyncManager {
             )
         }
 
-        // Query only unsynced rows in SQLite unless a full resync was requested (oldest-first order)
+        // Query only real unsynced rows in SQLite (example debug events are excluded from bulk sync)
         val eventsToSync = if (forceResyncAll) {
-            dao.getAll().asReversed()
+            dao.getAllRealEvents().asReversed()
         } else {
             dao.getUnsynced()
         }
@@ -289,6 +289,36 @@ object GoogleCalendarSyncManager {
         val duplicates = drafts.size - inserted.size
         DebugLog.ok("XML_IMPORT", "Imported ${inserted.size} new events from XML ($duplicates duplicates skipped)")
         XmlImportResult(insertedEvents = inserted, skippedDuplicates = duplicates)
+    }
+
+    /**
+     * Best-effort removal of a synced event from the user's Google Calendar (`CalendarContract`
+     * provider or REST API v3) when the user deletes a recognised event in the app.
+     */
+    suspend fun deleteRemoteEventIfSynced(
+        context: Context,
+        event: EventEntity,
+        accessToken: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val remoteId = event.googleEventId?.takeIf { it.isNotBlank() } ?: return@withContext false
+        return@withContext try {
+            when {
+                remoteId.startsWith(PREFIX_DEMO) -> true
+                remoteId.startsWith(PREFIX_PROVIDER) -> {
+                    if (!hasCalendarPermissions(context)) return@withContext false
+                    val rowId = remoteId.removePrefix(PREFIX_PROVIDER).toLongOrNull() ?: return@withContext false
+                    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, rowId)
+                    context.contentResolver.delete(uri, null, null) > 0
+                }
+                !accessToken.isNullOrBlank() && NetworkChecker.isOnline(context) -> {
+                    GoogleCalendarRestClient.deleteEvent(accessToken = accessToken, eventId = remoteId)
+                }
+                else -> false
+            }
+        } catch (e: Exception) {
+            DebugLog.warn("GCAL_SYNC", "Remote calendar delete skipped for '${event.title}': ${e.message}")
+            false
+        }
     }
 }
 
@@ -380,6 +410,29 @@ object GoogleCalendarRestClient {
         val postUrl = "${AppConfig.GOOGLE_CALENDAR_API_BASE}/calendars/$encodedCalId/events"
         return executeRequest(method = "POST", url = postUrl, accessToken = accessToken, body = payloadBytes)
             ?: throw ScanException.CalendarSync("Google Calendar API did not return an event ID.")
+    }
+
+    /** Deletes an event by ID from Google Calendar REST API v3 (treats 204/404/410 as deleted). */
+    fun deleteEvent(
+        accessToken: String,
+        eventId: String,
+        calendarId: String = "primary",
+    ): Boolean {
+        val encodedCalId = URLEncoder.encode(calendarId, "UTF-8")
+        val encodedEventId = URLEncoder.encode(eventId, "UTF-8")
+        val url = "${AppConfig.GOOGLE_CALENDAR_API_BASE}/calendars/$encodedCalId/events/$encodedEventId"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        return try {
+            val code = conn.responseCode
+            code in 200..299 || code == 404 || code == 410
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** Returns remote event ID on 2xx, `null` on 404/410 during PUT, or throws on error. */

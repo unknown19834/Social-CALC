@@ -104,6 +104,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Status feedback shown after exporting or clearing the diagnostic debug log file. */
     var logStatusMessage by mutableStateOf<String?>(null)
         private set
+    /** Live snapshot of phone storage used by the app and count of real events. */
+    var storageUsage by mutableStateOf(StorageUsageInfo())
+        private set
+    /** Status feedback shown after changing or enforcing history / storage limits. */
+    var retentionStatusMessage by mutableStateOf<String?>(null)
+        private set
     var lastSavedEvent by mutableStateOf<EventEntity?>(null)
         private set
     var history by mutableStateOf<List<EventEntity>>(emptyList())
@@ -139,6 +145,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 eventDao.observeAll().collect { events ->
                     history = events
+                    refreshStorageUsage()
                     DebugLog.ok("HISTORY", "Room emitted ${events.size} events")
                 }
             } catch (e: CancellationException) {
@@ -147,6 +154,78 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 DebugLog.fail("HISTORY", "Could not read history: ${e.message}", e)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- History & Storage Retention
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val realCount = runCatching { eventDao.countRealEvents().toInt() }.getOrDefault(0)
+            val usage = HistoryRetentionManager.measureStorage(appContext, realEventsCount = realCount)
+            withContext(Dispatchers.Main.immediate) {
+                storageUsage = usage
+            }
+        }
+    }
+
+    fun switchHistoryLimitMode(mode: HistoryLimitMode) {
+        settings.updateHistoryLimitMode(mode)
+        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { enforceRetentionOnIo() }
+            retentionStatusMessage = if (result.removedEventsCount > 0) {
+                "Zastosowano limit: usunięto ${result.removedEventsCount} najstarszych wydarzeń z historii."
+            } else {
+                null
+            }
+        }
+    }
+
+    fun applyHistoryEventLimit(maxEvents: Int) {
+        settings.updateHistoryLimitMode(HistoryLimitMode.EVENT_COUNT)
+        settings.updateMaxHistoryEvents(maxEvents)
+        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { enforceRetentionOnIo() }
+            retentionStatusMessage = when {
+                result.removedEventsCount > 0 ->
+                    "Zastosowano limit ($maxEvents): usunięto ${result.removedEventsCount} najstarszych wydarzeń."
+                maxEvents == AppSettings.UNLIMITED_HISTORY ->
+                    "Ustawiono historię wydarzeń bez limitu."
+                else ->
+                    "Ustawiono limit historii: maks. $maxEvents wydarzeń."
+            }
+        }
+    }
+
+    fun applyStorageMbLimit(maxMb: Int) {
+        settings.updateHistoryLimitMode(HistoryLimitMode.STORAGE_MB)
+        settings.updateMaxStorageMb(maxMb)
+        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { enforceRetentionOnIo() }
+            retentionStatusMessage = if (result.removedEventsCount > 0) {
+                "Limit $maxMb MB: usunięto ${result.removedEventsCount} najstarszych wydarzeń (zajęte: ${result.storageAfter.formattedTotal})."
+            } else {
+                "Ustawiono limit pamięci: maks. $maxMb MB (obecnie: ${result.storageAfter.formattedTotal})."
+            }
+        }
+    }
+
+    private suspend fun enforceRetentionOnIo(protectedIds: Set<Long> = emptySet()): RetentionResult {
+        val result = HistoryRetentionManager.enforceLimits(
+            context = appContext,
+            dao = eventDao,
+            settings = settings,
+            protectedIds = protectedIds,
+        )
+        for (path in result.removedThumbnailPaths) {
+            evictCachedThumbnail(path)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            storageUsage = result.storageAfter
+        }
+        return result
     }
 
     // ---------------------------------------------------------------- Google auth & Calendar OAuth
@@ -417,7 +496,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Loads the built-in sample Gemini `.xml` payload to test XML ingestion + Google Calendar sync. */
+    /** Loads the built-in sample Gemini `.xml` payload as debug example events (never auto-synced to real Google Calendar). */
     fun importSampleGeminiXml() {
         if (isSyncingCalendar) return
         isSyncingCalendar = true
@@ -428,8 +507,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val parsedEvents = withContext(Dispatchers.Default) {
                     EventXmlParser.parseMultiple(MockData.SAMPLE_GEMINI_EVENTS_XML, validateAll = true)
+                        .map { it.copy(sourceFormat = EventEntity.SOURCE_EXAMPLE) }
                 }
-                handleImportedXmlEvents(parsedEvents, sourceLabel = "przykładowego pliku Gemini .xml")
+                settings.updateShowExampleEvents(true)
+                handleImportedXmlEvents(
+                    parsedEvents = parsedEvents,
+                    sourceLabel = "przykładowego pliku Gemini .xml (debug)",
+                    allowAutoSync = false,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -442,15 +527,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Enables or disables built-in debug example events ([SeedData.ENTRIES]).
+     * Turning this OFF removes all example/test events while keeping every real AI-scanned event intact.
+     */
+    fun setExampleEventsEnabled(enabled: Boolean) {
+        settings.updateShowExampleEvents(enabled)
+        viewModelScope.launch {
+            try {
+                if (enabled) {
+                    val insertedCount = withContext(Dispatchers.IO) {
+                        val existingExamples = eventDao.getAll().filter { it.isExampleEvent }
+                        if (existingExamples.any { !it.date.startsWith("2027-01-") }) {
+                            eventDao.deleteBySourceFormat(EventEntity.SOURCE_EXAMPLE)
+                        }
+                        eventDao.insertSkippingDuplicates(SeedData.ENTRIES).size
+                    }
+                    logStatusMessage = "Włączono przykładowe wydarzenia (+$insertedCount, styczeń 2027)."
+                    DebugLog.ok("DEBUG", "Example events enabled ($insertedCount inserted)")
+                } else {
+                    val removedCount = withContext(Dispatchers.IO) {
+                        removeAllExampleAndLegacySeedEvents()
+                    }
+                    logStatusMessage = "Wyłączono przykładowe wydarzenia (ukryto: $removedCount)."
+                    DebugLog.info("DEBUG", "Example events disabled ($removedCount removed)")
+                }
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DebugLog.warn("DEBUG", "Could not toggle example events: ${e.message}", e)
+            }
+        }
+    }
+
+    fun toggleExampleEvents() {
+        setExampleEventsEnabled(!settings.showExampleEvents)
+    }
+
     private suspend fun handleImportedXmlEvents(
         parsedEvents: List<ExtractedEvent>,
         sourceLabel: String,
+        allowAutoSync: Boolean = true,
     ) {
         val importResult = GoogleCalendarSyncManager.importExtractedEvents(eventDao, parsedEvents)
         val addedCount = importResult.insertedEvents.size
         val dupCount = importResult.skippedDuplicates
 
-        if (addedCount > 0 &&
+        if (allowAutoSync && addedCount > 0) {
+            withContext(Dispatchers.IO) {
+                enforceRetentionOnIo()
+            }
+        } else {
+            refreshStorageUsage()
+        }
+
+        if (allowAutoSync &&
+            addedCount > 0 &&
             settings.autoSyncCalendar &&
             GoogleCalendarSyncManager.canSyncImmediately(appContext, currentUser, calendarAccessToken)
         ) {
@@ -493,7 +626,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val count = withContext(Dispatchers.IO) {
-                    val events = eventDao.getAll()
+                    val events = eventDao.getAllRealEvents().ifEmpty { eventDao.getAll() }
                     val xml = EventXmlParser.toXml(events)
                     val out = appContext.contentResolver.openOutputStream(uri, "wt")
                         ?: throw IllegalStateException("Nie można zapisać pliku .xml w wybranej lokalizacji.")
@@ -546,7 +679,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearDebugLogs() {
         viewModelScope.launch(Dispatchers.IO) {
             DebugLog.clearAllLogs()
+            val realCount = runCatching { eventDao.countRealEvents().toInt() }.getOrDefault(0)
+            val usage = HistoryRetentionManager.measureStorage(appContext, realEventsCount = realCount)
             withContext(Dispatchers.Main) {
+                storageUsage = usage
                 logStatusMessage = "Wyczyszczono plik logów diagnostycznych."
             }
         }
@@ -557,12 +693,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Runs once at start; results visible in Logcat (tag:EventScanner) and the debug overlay. */
     private suspend fun runSelfTest() {
         try {
-            if (AppConfig.RESEED_DATABASE_ON_START) {
-                eventDao.reseed(SeedData.ENTRIES)
-                DebugLog.info("SELFTEST", "Database refilled from SeedData (RESEED_DATABASE_ON_START = true)")
+            withContext(Dispatchers.IO) {
+                if (AppConfig.RESEED_DATABASE_ON_START) {
+                    eventDao.reseed(SeedData.ENTRIES)
+                    settings.updateShowExampleEvents(true)
+                    DebugLog.info("SELFTEST", "Database refilled from SeedData (RESEED_DATABASE_ON_START = true)")
+                } else {
+                    reconcileExampleEventsOnStartup()
+                }
+                enforceRetentionOnIo()
             }
             val count = eventDao.count()
-            DebugLog.ok("SELFTEST", "Room database ${EventDatabase.DB_NAME} OK ($count entries)")
+            DebugLog.ok(
+                "SELFTEST",
+                "Room database ${EventDatabase.DB_NAME} OK ($count entries, examples=${settings.showExampleEvents})",
+            )
         } catch (e: Exception) {
             DebugLog.fail("SELFTEST", "Database error: ${e.message}", e)
         }
@@ -676,6 +821,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 extraEventsFromScan = emptyList()
+
+                // Enforce user-configured event count / storage MB limit, removing the oldest event(s) if overflowed
+                val newlyAddedIds = buildSet {
+                    add(entity.id)
+                    extraEntities.forEach { add(it.id) }
+                }
+                withContext(Dispatchers.IO) {
+                    enforceRetentionOnIo(protectedIds = newlyAddedIds)
+                }
 
                 lastSavedEvent = entity
                 calendarOpenedFromHistory = false
@@ -820,6 +974,59 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Deletes a recognised user/AI event from Room, cleans up its saved thumbnail file,
+     * and (best-effort) removes it from Google Calendar if it was already synced.
+     */
+    fun deleteEvent(event: EventEntity) {
+        if (event.isExampleEvent) return
+        viewModelScope.launch {
+            try {
+                val removedRemote = withContext(Dispatchers.IO) {
+                    eventDao.deleteById(event.id)
+                    event.thumbnailPath?.takeIf { it.isNotBlank() }?.let { path ->
+                        runCatching { File(path).delete() }
+                    }
+                    if (event.isSyncedWithGoogle) {
+                        GoogleCalendarSyncManager.deleteRemoteEventIfSynced(
+                            context = appContext,
+                            event = event,
+                            accessToken = calendarAccessToken,
+                        )
+                    } else {
+                        false
+                    }
+                }
+                evictCachedThumbnail(event.thumbnailPath)
+                if (lastSavedEvent?.id == event.id) {
+                    lastSavedEvent = null
+                }
+                syncStatusMessage = if (removedRemote) {
+                    "Usunięto „${event.title}” z aplikacji i Kalendarza Google."
+                } else {
+                    "Usunięto wydarzenie „${event.title}”."
+                }
+                syncStatusIsError = false
+                Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+                DebugLog.ok("DELETE", "Deleted recognised event #${event.id} '${event.title}' (remoteDeleted=$removedRemote)")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DebugLog.fail("DELETE", "Could not delete event #${event.id}: ${e.message}", e)
+            }
+        }
+    }
+
+    /** Discards the currently scanned event on the Wrap-Up screen without saving it. */
+    fun discardScannedEvent() {
+        capturedBitmap = null
+        extraEventsFromScan = emptyList()
+        form = WrapUpForm.EMPTY
+        Haptics.vibrate(appContext, settings.vibrationEnabled, Haptics.Kind.TAP)
+        DebugLog.info("WRAP_UP", "Discarded recognised event before saving")
+        screen = Screen.SCAN
+    }
+
     // ---------------------------------------------------------------- navigation
 
     fun openCamera() {
@@ -836,6 +1043,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSettings() {
         if (screen != Screen.SETTINGS) screenBeforeSettings = screen
+        retentionStatusMessage = null
+        refreshStorageUsage()
         screen = Screen.SETTINGS
     }
 
@@ -943,6 +1152,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         for (i in maxArchives until archives.size) {
             runCatching { archives[i].delete() }
         }
+    }
+
+    private suspend fun reconcileExampleEventsOnStartup() {
+        if (settings.showExampleEvents) {
+            val hasOutdatedExampleDates = eventDao.getAll()
+                .any { it.isExampleEvent && !it.date.startsWith("2027-01-") }
+            if (hasOutdatedExampleDates) {
+                eventDao.deleteBySourceFormat(EventEntity.SOURCE_EXAMPLE)
+            }
+            eventDao.insertSkippingDuplicates(SeedData.ENTRIES)
+            settings.markLegacySeedCleaned()
+        } else {
+            val removed = removeAllExampleAndLegacySeedEvents()
+            if (removed > 0) {
+                DebugLog.info("DATABASE", "Cleaned $removed example/seed events on startup (showExampleEvents = false)")
+            }
+        }
+    }
+
+    /**
+     * Deletes all rows tagged [EventEntity.SOURCE_EXAMPLE] plus (on first upgrade from older builds)
+     * any untagged rows matching [SeedData.LEGACY_EXAMPLE_SIGNATURES] without a photo thumbnail.
+     */
+    private suspend fun removeAllExampleAndLegacySeedEvents(): Int {
+        var removed = eventDao.deleteBySourceFormat(EventEntity.SOURCE_EXAMPLE)
+        if (!settings.legacySeedCleaned) {
+            for (row in eventDao.getAll()) {
+                if (row.thumbnailPath == null &&
+                    Triple(row.title, row.date, row.location) in SeedData.LEGACY_EXAMPLE_SIGNATURES
+                ) {
+                    removed += eventDao.deleteById(row.id)
+                }
+            }
+            settings.markLegacySeedCleaned()
+        }
+        return removed
     }
 
     private fun saveThumbnail(bitmap: Bitmap?): String? {

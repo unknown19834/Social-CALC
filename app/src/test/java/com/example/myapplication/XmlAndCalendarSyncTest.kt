@@ -23,7 +23,7 @@ class XmlAndCalendarSyncTest {
     fun xmlParser_readsDefaultGeminiSingleEventXml() {
         val event = EventXmlParser.parseSingle(MockData.DEFAULT_LLM_RESPONSE_XML)
         assertEquals("Bus Drivers Link Up", event.title)
-        assertEquals("2025-07-06", event.date)
+        assertEquals("2027-01-06", event.date)
         assertEquals("19:00", event.time)
         assertEquals("22:00", event.endTime)
         assertEquals("British Place or whatnot", event.location)
@@ -159,7 +159,7 @@ class XmlAndCalendarSyncTest {
         )
         val event = pipeline.process(ByteArray(512) { 1 })
         assertEquals("Bus Drivers Link Up", event.title)
-        assertEquals("2025-07-06", event.date)
+        assertEquals("2027-01-06", event.date)
         assertEquals("19:00", event.time)
         assertEquals("22:00", event.endTime)
         assertEquals("xml", event.sourceFormat)
@@ -224,5 +224,16 @@ class XmlAndCalendarSyncTest {
         assertEquals("2026-12-05", allDayJson.getJSONObject("start").getString("date"))
         assertEquals("2026-12-06", allDayJson.getJSONObject("end").getString("date"))
         assertFalse(allDayJson.getJSONObject("start").has("dateTime"))
+    }
+
+    @Test
+    fun seedData_entriesAreTaggedAsExampleInJanuary2027AndDefaultDisabled() {
+        assertFalse(AppConfig.SHOW_EXAMPLE_EVENTS_DEFAULT)
+        assertTrue(SeedData.ENTRIES.isNotEmpty())
+        assertTrue(SeedData.ENTRIES.all { it.isExampleEvent })
+        assertTrue(SeedData.ENTRIES.all { it.date.startsWith("2027-01-") })
+
+        val sampleXmlEvents = EventXmlParser.parseMultiple(MockData.SAMPLE_GEMINI_EVENTS_XML)
+        assertTrue(sampleXmlEvents.all { it.date.startsWith("2027-01-") })
     }
 }

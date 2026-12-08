@@ -44,12 +44,13 @@ data class EventEntity(
     /** Epoch millis when this event was last synced with Google Calendar. */
     @ColumnInfo(name = "synced_at")
     val syncedAt: Long? = null,
-    /** Payload origin: "json", "xml", or "manual". */
+    /** Payload origin: "json", "xml", "manual", or [SOURCE_EXAMPLE] ("example"). */
     @ColumnInfo(name = "source_format")
     val sourceFormat: String = "json",
 ) {
     companion object {
         const val TABLE = "events"
+        const val SOURCE_EXAMPLE = "example"
 
         fun fromExtracted(event: ExtractedEvent, thumbnailPath: String? = null) = EventEntity(
             title = event.title,
@@ -69,6 +70,10 @@ data class EventEntity(
 
 val EventEntity.isSyncedWithGoogle: Boolean
     get() = !googleEventId.isNullOrBlank()
+
+/** True when this row is a built-in debug/sample event (toggled via Developer Options). */
+val EventEntity.isExampleEvent: Boolean
+    get() = sourceFormat == EventEntity.SOURCE_EXAMPLE
 
 val EventEntity.displayDate: String
     get() = EventFormats.isoToDisplayDate(date) ?: date
